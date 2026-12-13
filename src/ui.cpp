@@ -12,6 +12,7 @@
 
 #include "thermostat.h"
 #include "mqtt_manager.h"
+#include "wifi_provision.h"
 #include "ui_theme.h"
 #include <esp32_smartdisplay.h>
 extern Thermostat thermo;
@@ -285,6 +286,13 @@ void get_time_string_from_slot(int slot, char* buf) {
 
 static lv_obj_t *splash_boot_view = NULL;
 static lv_obj_t *splash_wifi_view = NULL;
+static lv_obj_t *splash_wps_view = NULL;
+static lv_obj_t *lbl_wps_main = NULL;
+static lv_obj_t *lbl_wps_btn = NULL;
+static bool splash_wps_request = false;   // tocco su "Configura con WPS"
+static bool splash_wps_back = false;      // tocco su "Annulla"/"Indietro"
+static uint32_t splash_last_countdown = UINT32_MAX;
+#define COL_SPLASH_ERR 0xFF5E57
 
 // Escape dei caratteri speciali del formato QR Wi-Fi (\ ; , : ")
 static void append_wifi_qr_escaped(String &out, const char *s) {
@@ -409,6 +417,100 @@ static void build_splash_wifi_view(lv_obj_t *view) {
         "Android: Wi-Fi > Aggiungi rete > QR\n"
         "iPhone: app Fotocamera");
     lv_obj_align_to(qr_hint, card_qr, LV_ALIGN_OUT_BOTTOM_MID, 0, 14);
+
+    // --- Alternativa senza telefono: tasto WPS del router ---
+    lv_obj_t *btn_wps = lv_button_create(view);
+    lv_obj_set_size(btn_wps, 320, 56);
+    ui_style_button(btn_wps, UI_COL_ACCENT);
+    lv_obj_align(btn_wps, LV_ALIGN_TOP_LEFT, 40, 344);
+    lv_obj_add_event_cb(btn_wps, [](lv_event_t *) { splash_wps_request = true; },
+                        LV_EVENT_CLICKED, NULL);
+    lv_obj_t *lbl_btn = lv_label_create(btn_wps);
+    lv_obj_set_style_text_font(lbl_btn, &font_it_20, 0);
+    lv_label_set_text(lbl_btn, LV_SYMBOL_WIFI "  Configura con WPS");
+    lv_obj_center(lbl_btn);
+}
+
+static void build_splash_wps_view(lv_obj_t *view) {
+    lv_obj_t *title = splash_label(view, &font_it_24, 0xFFFFFF);
+    lv_label_set_text(title, "Configurazione con WPS");
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 24);
+
+    lbl_wps_main = splash_label(view, &font_it_24, 0xFFFFFF);
+    lv_obj_set_width(lbl_wps_main, 680);
+    lv_label_set_long_mode(lbl_wps_main, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_align(lbl_wps_main, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_line_space(lbl_wps_main, 8, 0);
+    lv_label_set_text(lbl_wps_main, "");
+    lv_obj_align(lbl_wps_main, LV_ALIGN_CENTER, 0, -70);
+
+    lv_obj_t *hint = splash_label(view, &font_it_18, 0xB0BEC5);
+    lv_obj_set_width(hint, 680);
+    lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(hint,
+        "Il tasto WPS di solito è sul retro del router (scritta WPS o due frecce).\n"
+        "Ricevuta la rete il termostato si riavvia e configura anche il relè.");
+    lv_obj_align(hint, LV_ALIGN_CENTER, 0, 40);
+
+    lv_obj_t *btn = lv_button_create(view);
+    lv_obj_set_size(btn, 240, 56);
+    ui_style_button(btn, UI_COL_NEUTRAL);
+    lv_obj_align(btn, LV_ALIGN_CENTER, 0, 130);
+    lv_obj_add_event_cb(btn, [](lv_event_t *) { splash_wps_back = true; }, LV_EVENT_CLICKED, NULL);
+    lbl_wps_btn = lv_label_create(btn);
+    lv_obj_set_style_text_font(lbl_wps_btn, &font_it_20, 0);
+    lv_label_set_text(lbl_wps_btn, "Annulla");
+    lv_obj_center(lbl_wps_btn);
+}
+
+bool ui_splash_take_wps_request() {
+    const bool r = splash_wps_request;
+    splash_wps_request = false;
+    return r;
+}
+
+bool ui_splash_take_wps_back() {
+    const bool r = splash_wps_back;
+    splash_wps_back = false;
+    return r;
+}
+
+// Vista WPS: istruzioni con tempo rimasto, oppure l'errore con "Indietro".
+void ui_splash_show_wps(uint32_t remaining_s, const char *msg, bool failed) {
+    if (!scr_splash || !splash_wps_view) return;
+    if (lv_screen_active() != scr_splash) lv_screen_load(scr_splash);
+    if (lv_obj_has_flag(splash_wps_view, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_add_flag(splash_boot_view, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(splash_wifi_view, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(splash_wps_view, LV_OBJ_FLAG_HIDDEN);
+        set_label_text_if_changed(lbl_splash_status, "");
+    }
+    char buf[200];
+    if (failed) {
+        snprintf(buf, sizeof(buf), "%s", msg ? msg : "WPS non riuscito");
+    } else if (remaining_s > 0) {
+        snprintf(buf, sizeof(buf), "%s\nentro %u:%02u", msg ? msg : "",
+                 (unsigned)(remaining_s / 60), (unsigned)(remaining_s % 60));
+    } else {
+        snprintf(buf, sizeof(buf), "%s", msg ? msg : "");
+    }
+    set_label_text_if_changed(lbl_wps_main, buf);
+    const lv_color_t c = lv_color_hex(failed ? COL_SPLASH_ERR : 0xFFFFFF);
+    if (!lv_color_eq(lv_obj_get_style_text_color(lbl_wps_main, LV_PART_MAIN), c)) {
+        lv_obj_set_style_text_color(lbl_wps_main, c, 0);
+    }
+    set_label_text_if_changed(lbl_wps_btn, failed ? "Indietro" : "Annulla");
+}
+
+// Tempo rimasto del portale, in basso nella vista con le istruzioni.
+void ui_splash_set_countdown(uint32_t remaining_s) {
+    if (!lbl_splash_status || remaining_s == splash_last_countdown) return;
+    splash_last_countdown = remaining_s;
+    char buf[64];
+    snprintf(buf, sizeof(buf), "In attesa di configurazione: %u:%02u",
+             (unsigned)(remaining_s / 60), (unsigned)(remaining_s % 60));
+    set_label_text_if_changed(lbl_splash_status, buf);
 }
 
 void ui_show_splash() {
@@ -423,6 +525,10 @@ void ui_show_splash() {
     splash_wifi_view = create_splash_view(scr_splash);
     build_splash_wifi_view(splash_wifi_view);
     lv_obj_add_flag(splash_wifi_view, LV_OBJ_FLAG_HIDDEN);
+
+    splash_wps_view = create_splash_view(scr_splash);
+    build_splash_wps_view(splash_wps_view);
+    lv_obj_add_flag(splash_wps_view, LV_OBJ_FLAG_HIDDEN);
 
     // --- Stato in basso, centrato ---
     lbl_splash_status = splash_label(scr_splash, &font_it_18, 0xE67E22);
@@ -442,7 +548,9 @@ void ui_splash_show_wifi_setup(uint32_t timeout_s) {
     // ridisegnerebbe la home (vuota) invece della splash.
     if (lv_screen_active() != scr_splash) lv_screen_load(scr_splash);
     lv_obj_add_flag(splash_boot_view, LV_OBJ_FLAG_HIDDEN);
+    if (splash_wps_view) lv_obj_add_flag(splash_wps_view, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(splash_wifi_view, LV_OBJ_FLAG_HIDDEN);
+    splash_last_countdown = UINT32_MAX;
     if (lbl_splash_status) {
         lv_label_set_text_fmt(lbl_splash_status,
             "In attesa di configurazione (max %u min)", (unsigned)((timeout_s + 59) / 60));
@@ -936,7 +1044,7 @@ void build_scr_main() {
     lv_obj_remove_flag(bot_section, LV_OBJ_FLAG_SCROLLABLE);
     
     btn_boost = lv_button_create(bot_section);
-    lv_obj_set_size(btn_boost, 250, 70);
+    lv_obj_set_size(btn_boost, 340, 76);   // testi su due righe fino a ~300 px
     lv_obj_center(btn_boost);
     lv_obj_add_event_cb(btn_boost, btn_boost_click_cb, LV_EVENT_CLICKED, NULL); 
     lv_obj_set_style_bg_color(btn_boost, lv_color_hex(UI_COL_ACCENT), 0);
@@ -945,7 +1053,7 @@ void build_scr_main() {
     
     lbl_boost_status = lv_label_create(btn_boost);
     lv_obj_set_style_text_font(lbl_boost_status, &font_it_24, 0);
-    lv_obj_set_width(lbl_boost_status, 230);
+    lv_obj_set_width(lbl_boost_status, 320);
     lv_obj_set_style_text_align(lbl_boost_status, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(lbl_boost_status, LV_LABEL_LONG_WRAP);
     lv_label_set_text(lbl_boost_status, "Brr che freddo!!!"); 
@@ -1874,63 +1982,251 @@ static void btn_reset_event_cb(lv_event_t * e) {
     wifi_reset_settings();
 }
 
-void build_scr_setup() {
-    ui_page_header(scr_setup, "Impostazioni", "Rete e configurazione");
+// --- Finestra di avanzamento: WPS (1) o configurazione del rele' (2) ---
+static lv_obj_t *prov_backdrop = NULL;
+static lv_obj_t *prov_msg = NULL;
+static lv_obj_t *prov_btn = NULL;
+static lv_obj_t *prov_btn_lbl = NULL;
+static int prov_kind = 0;
+static unsigned long prov_done_ms = 0;
+static bool prov_auto_shown = false;
 
-    // Riquadro informazioni di rete
-    lv_obj_t *card = lv_obj_create(scr_setup);
-    lv_obj_set_size(card, 760, 180);
-    lv_obj_align(card, LV_ALIGN_TOP_LEFT, 20, 78);
+static void prov_popup_close() {
+    if (prov_backdrop) lv_obj_delete(prov_backdrop);
+    prov_backdrop = NULL;
+    prov_msg = NULL;
+    prov_btn = NULL;
+    prov_btn_lbl = NULL;
+    prov_kind = 0;
+    prov_done_ms = 0;
+}
+
+static void prov_btn_cb(lv_event_t *e) {
+    (void)e;
+    if (prov_kind == 1 && (wps_state() == WpsState::Running || wps_state() == WpsState::Connecting)) {
+        wps_cancel();   // torna alla rete di prima; la finestra mostra l'esito
+        return;
+    }
+    if (prov_kind == 1) wps_reset();
+    if (prov_kind == 2) relay_prov_reset();   // se ancora in corso prosegue in background
+    prov_popup_close();
+}
+
+static void prov_popup_open(int kind, const char *title) {
+    prov_popup_close();
+    prov_kind = kind;
+
+    // Sfondo che copre lo schermo e blocca i tocchi sotto la finestra
+    prov_backdrop = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(prov_backdrop);
+    lv_obj_set_size(prov_backdrop, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(prov_backdrop, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(prov_backdrop, LV_OPA_60, 0);
+    lv_obj_add_flag(prov_backdrop, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(prov_backdrop, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *win = lv_obj_create(prov_backdrop);
+    lv_obj_set_size(win, 560, 300);
+    lv_obj_center(win);
+    lv_obj_remove_flag(win, LV_OBJ_FLAG_SCROLLABLE);
+    ui_style_popup(win, UI_COL_ACCENT);
+
+    lv_obj_t *t = lv_label_create(win);
+    lv_obj_set_style_text_font(t, &font_it_24, 0);
+    lv_obj_set_style_text_color(t, lv_color_hex(UI_COL_TEXT), 0);
+    lv_label_set_text(t, title);
+    lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 4);
+
+    prov_msg = lv_label_create(win);
+    lv_obj_set_width(prov_msg, 500);
+    lv_label_set_long_mode(prov_msg, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_align(prov_msg, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(prov_msg, &font_it_20, 0);
+    lv_obj_set_style_text_color(prov_msg, lv_color_hex(UI_COL_TEXT_SOFT), 0);
+    lv_obj_set_style_text_line_space(prov_msg, 6, 0);
+    lv_label_set_text(prov_msg, "");
+    lv_obj_align(prov_msg, LV_ALIGN_TOP_MID, 0, 56);
+
+    prov_btn = lv_button_create(win);
+    lv_obj_set_size(prov_btn, 200, 52);
+    ui_style_button(prov_btn, UI_COL_NEUTRAL);
+    lv_obj_align(prov_btn, LV_ALIGN_BOTTOM_MID, 0, -4);
+    lv_obj_add_event_cb(prov_btn, prov_btn_cb, LV_EVENT_CLICKED, NULL);
+    prov_btn_lbl = lv_label_create(prov_btn);
+    lv_obj_set_style_text_font(prov_btn_lbl, &font_it_20, 0);
+    lv_label_set_text(prov_btn_lbl, "Chiudi");
+    lv_obj_center(prov_btn_lbl);
+
+    // Con lo schermo attenuato il primo tocco deve solo riaccenderlo
+    if (wake_layer) lv_obj_move_foreground(wake_layer);
+}
+
+static void btn_wps_setup_cb(lv_event_t *e) {
+    (void)e;
+    if (relay_prov_busy()) return;
+    wps_reset();
+    prov_popup_open(1, LV_SYMBOL_WIFI "  Wi-Fi con WPS");
+    wps_begin();
+}
+
+static void btn_relay_prov_cb(lv_event_t *e) {
+    (void)e;
+    if (relay_prov_busy() || wps_state() == WpsState::Running || wps_state() == WpsState::Connecting) return;
+    relay_prov_reset();
+    prov_popup_open(2, LV_SYMBOL_POWER "  Configurazione relè");
+    relay_prov_begin(false);
+}
+
+static void update_provision_popup() {
+    // Configurazione automatica dopo una nuova rete: la finestra compare solo
+    // quando serve davvero (rele' non trovato sulla rete, ricerca di Relay_Setup).
+    if (!prov_backdrop && !prov_auto_shown && relay_prov_automatic() && relay_prov_busy() &&
+        relay_prov_state() != RelayProvState::WaitRelay) {
+        prov_auto_shown = true;
+        prov_popup_open(2, LV_SYMBOL_POWER "  Configurazione relè");
+    }
+    if (!prov_backdrop) return;
+
+    char buf[240];
+    uint32_t color = UI_COL_TEXT_SOFT;
+    const char *btn = "Chiudi";
+
+    if (prov_kind == 1) {
+        const WpsState st = wps_state();
+        const uint32_t r = wps_remaining_s();
+        if (st == WpsState::Running) {
+            snprintf(buf, sizeof(buf), "%s\nentro %u:%02u", wps_message(), (unsigned)(r / 60), (unsigned)(r % 60));
+            btn = "Annulla";
+        } else if (st == WpsState::Connecting) {
+            snprintf(buf, sizeof(buf), "%s", wps_message());
+            btn = "Annulla";
+        } else if (st == WpsState::Success) {
+            snprintf(buf, sizeof(buf), "%s\nRiavvio, poi configuro il relè...", wps_message());
+            color = COL_ST_OK;
+            btn = NULL;
+        } else {
+            snprintf(buf, sizeof(buf), "%s", wps_message());
+            color = (st == WpsState::Failed) ? COL_ST_FAULT : UI_COL_TEXT_SOFT;
+        }
+    } else {
+        const RelayProvState st = relay_prov_state();
+        snprintf(buf, sizeof(buf), "%s", relay_prov_message());
+        if (st == RelayProvState::Done) {
+            color = COL_ST_OK;
+            if (!prov_done_ms) prov_done_ms = millis();
+            // Esito positivo della procedura automatica: la finestra si chiude da sola
+            if (relay_prov_automatic() && millis() - prov_done_ms > 8000) {
+                relay_prov_reset();
+                prov_popup_close();
+                return;
+            }
+        } else if (st == RelayProvState::Failed) {
+            color = COL_ST_FAULT;
+        } else if (relay_prov_busy()) {
+            btn = "Nascondi";
+        }
+    }
+
+    set_label_text_if_changed(prov_msg, buf);
+    const lv_color_t c = lv_color_hex(color);
+    if (!lv_color_eq(lv_obj_get_style_text_color(prov_msg, LV_PART_MAIN), c)) {
+        lv_obj_set_style_text_color(prov_msg, c, 0);
+    }
+    if (btn) {
+        lv_obj_remove_flag(prov_btn, LV_OBJ_FLAG_HIDDEN);
+        set_label_text_if_changed(prov_btn_lbl, btn);
+    } else {
+        lv_obj_add_flag(prov_btn, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void setup_action_button(lv_obj_t *scr, int x, uint32_t color, const char *text, lv_event_cb_t cb) {
+    lv_obj_t *b = lv_button_create(scr);
+    lv_obj_set_size(b, 240, 56);
+    ui_style_button(b, color);
+    lv_obj_align(b, LV_ALIGN_TOP_LEFT, x, 304);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *l = lv_label_create(b);
+    lv_obj_set_style_text_font(l, &font_it_20, 0);
+    lv_label_set_text(l, text);
+    lv_obj_center(l);
+}
+
+// --- Pagina Setup: riquadri Display e Rele' ---
+static lv_obj_t *lbl_setup_rssi = NULL;
+static lv_obj_t *lbl_relay_state = NULL;
+static lv_obj_t *lbl_relay_ip = NULL;
+static lv_obj_t *lbl_relay_out = NULL;
+static lv_obj_t *lbl_relay_rssi = NULL;
+
+static lv_obj_t *setup_card(lv_obj_t *scr, const char *title, int x) {
+    lv_obj_t *card = lv_obj_create(scr);
+    lv_obj_set_size(card, 372, 206);
+    lv_obj_align(card, LV_ALIGN_TOP_LEFT, x, 78);
     lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
     ui_style_card(card);
     lv_obj_set_style_bg_opa(card, LV_OPA_60, 0);
-    lv_obj_set_style_pad_all(card, 20, 0);
-    lv_obj_set_style_pad_row(card, 16, 0);
+    lv_obj_set_style_pad_all(card, 18, 0);
+    lv_obj_set_style_pad_row(card, 12, 0);
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
 
-    lv_obj_t *net_title = lv_label_create(card);
-    lv_obj_set_style_text_font(net_title, &font_it_16, 0);
-    lv_obj_set_style_text_color(net_title, lv_color_hex(UI_COL_TEXT_DIM), 0);
-    lv_label_set_text(net_title, LV_SYMBOL_WIFI "  Rete Wi-Fi");
+    lv_obj_t *t = lv_label_create(card);
+    lv_obj_set_style_text_font(t, &font_it_16, 0);
+    lv_obj_set_style_text_color(t, lv_color_hex(UI_COL_TEXT_DIM), 0);
+    lv_label_set_text(t, title);
+    return card;
+}
 
-    lbl_setup_ssid = lv_label_create(card);
-    lv_obj_set_style_text_font(lbl_setup_ssid, &font_it_20, 0);
-    lv_label_set_text(lbl_setup_ssid, "SSID: --");
+static lv_obj_t *setup_row(lv_obj_t *card, const char *text) {
+    lv_obj_t *l = lv_label_create(card);
+    lv_obj_set_width(l, LV_PCT(100));
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_font(l, &font_it_18, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(UI_COL_TEXT), 0);
+    lv_label_set_text(l, text);
+    return l;
+}
 
-    lbl_setup_ip = lv_label_create(card);
-    lv_obj_set_style_text_font(lbl_setup_ip, &font_it_20, 0);
-    lv_label_set_text(lbl_setup_ip, "IP: --");
+void build_scr_setup() {
+    ui_page_header(scr_setup, "Impostazioni", "Rete, display e relè");
 
-    lbl_setup_gw = lv_label_create(card);
-    lv_obj_set_style_text_font(lbl_setup_gw, &font_it_20, 0);
-    lv_label_set_text(lbl_setup_gw, "Gateway: --");
+    lv_obj_t *cd = setup_card(scr_setup, LV_SYMBOL_HOME "  Display", 20);
+    lbl_setup_ssid = setup_row(cd, "Rete: --");
+    lbl_setup_ip = setup_row(cd, "IP: --");
+    lbl_setup_gw = setup_row(cd, "Gateway: --");
+    lbl_setup_rssi = setup_row(cd, "Segnale: --");
 
-    // Reset Wi-Fi: azione distruttiva, colore di pericolo e spiegazione accanto
-    lv_obj_t *btn_reset = lv_button_create(scr_setup);
-    lv_obj_set_size(btn_reset, 240, 56);
-    ui_style_button(btn_reset, UI_COL_DANGER);
-    lv_obj_align(btn_reset, LV_ALIGN_TOP_LEFT, 20, 286);
-    lv_obj_add_event_cb(btn_reset, btn_reset_event_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *lbl_reset = lv_label_create(btn_reset);
-    lv_obj_set_style_text_font(lbl_reset, &font_it_20, 0);
-    lv_label_set_text(lbl_reset, LV_SYMBOL_REFRESH "  Reset Wi-Fi");
-    lv_obj_center(lbl_reset);
+    lv_obj_t *cr = setup_card(scr_setup, LV_SYMBOL_POWER "  Relè", 408);
+    lbl_relay_state = setup_row(cr, "Stato: --");
+    lbl_relay_ip = setup_row(cr, "IP: --");
+    lbl_relay_out = setup_row(cr, "Uscita: --");
+    lbl_relay_rssi = setup_row(cr, "Segnale: --");
 
-    lv_obj_t *reset_hint = lv_label_create(scr_setup);
-    lv_obj_set_style_text_font(reset_hint, &font_it_16, 0);
-    lv_obj_set_style_text_color(reset_hint, lv_color_hex(UI_COL_TEXT_DIM), 0);
-    lv_obj_set_width(reset_hint, 480);
-    lv_label_set_text(reset_hint, "Cancella la rete salvata: al riavvio il termostato "
-                                  "apre la configurazione Wi-Fi.");
-    lv_obj_align(reset_hint, LV_ALIGN_TOP_LEFT, 284, 290);
-    
+    // Azioni di rete: WPS, configurazione del rele', reset (distruttivo, in rosso)
+    setup_action_button(scr_setup, 20, UI_COL_ACCENT, LV_SYMBOL_WIFI "  Wi-Fi con WPS", btn_wps_setup_cb);
+    setup_action_button(scr_setup, 280, UI_COL_ACCENT, LV_SYMBOL_POWER "  Configura relè", btn_relay_prov_cb);
+    setup_action_button(scr_setup, 540, UI_COL_DANGER, LV_SYMBOL_REFRESH "  Reset Wi-Fi", btn_reset_event_cb);
+
+    lv_obj_t *hint = lv_label_create(scr_setup);
+    lv_obj_set_style_text_font(hint, &font_it_16, 0);
+    lv_obj_set_style_text_color(hint, lv_color_hex(UI_COL_TEXT_DIM), 0);
+    lv_obj_set_style_text_line_space(hint, 4, 0);
+    lv_obj_set_width(hint, 760);
+    lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
+    lv_label_set_text(hint,
+        "Wi-Fi con WPS: collega il termostato premendo il tasto WPS del router, poi configura il relè.\n"
+        "Configura relè: passa la rete al relè quando è in configurazione (rete Relay_Setup).\n"
+        "Reset Wi-Fi: cancella la rete salvata; al riavvio si apre la configurazione.");
+    lv_obj_align(hint, LV_ALIGN_TOP_LEFT, 20, 376);
+
     create_home_button(scr_setup);
 }
 
 // Prossime accensioni da programma settimanale: oggi (solo non ancora passate,
 // quella in corso evidenziata) e domani. Ricostruisce le pillole solo quando
 // cambiano giorno, mezz'ora corrente, programma o modalita'.
-static void fill_heat_row(lv_obj_t *row, uint64_t slots, int from_slot, bool is_today) {
+static void fill_heat_row(lv_obj_t *row, uint64_t slots, int from_slot, bool is_today,
+                          bool skipped = false) {
     lv_obj_clean(row);
     int shown = 0;
     int hidden = 0;
@@ -1943,12 +2239,17 @@ static void fill_heat_row(lv_obj_t *row, uint64_t slots, int from_slot, bool is_
         if (is_today && end <= from_slot) continue;   // gia' passata
 
         if (shown >= HEAT_MAX_PILLS) { hidden++; continue; }
-        char s[6], e[6], txt[24];
+        char s[6], e[6], txt[32];
         get_time_string_from_slot(start, s);
         get_time_string_from_slot(end, e);
         if (is_today && start <= from_slot) {
-            snprintf(txt, sizeof(txt), "fino alle %s", e);
-            add_heat_pill(row, txt, 1);
+            if (skipped) {
+                snprintf(txt, sizeof(txt), "saltata fino alle %s", e);
+                add_heat_pill(row, txt, 3);
+            } else {
+                snprintf(txt, sizeof(txt), "fino alle %s", e);
+                add_heat_pill(row, txt, 1);
+            }
         } else {
             snprintf(txt, sizeof(txt), "%s-%s", s, e);
             add_heat_pill(row, txt, is_today ? 0 : 2);
@@ -1994,7 +2295,8 @@ void update_main_info_label(bool force) {
     const int slot_now = tmv.tm_hour * 2 + (tmv.tm_min >= 30 ? 1 : 0);
     const uint64_t today = configManager.data.weekSchedule[day_idx].timeSlots;
     const uint64_t tmrw = configManager.data.weekSchedule[tmrw_idx].timeSlots;
-    const int mode = (int)thermo.getControlMode();
+    const bool skipped = thermo.isScheduleSkipped();
+    const int mode = (int)thermo.getControlMode() * 2 + (skipped ? 1 : 0);
 
     if (!force && last_valid && day_idx == last_day_idx && slot_now == last_slot &&
         today == last_today && tmrw == last_tmrw && mode == last_mode) {
@@ -2009,7 +2311,7 @@ void update_main_info_label(bool force) {
                  thermo.getControlModeName());
         set_label_text_if_changed(lbl_date, title);
     }
-    fill_heat_row(heat_rows[0], today, slot_now, true);
+    fill_heat_row(heat_rows[0], today, slot_now, true, skipped);
     fill_heat_row(heat_rows[1], tmrw, 0, false);
 
     last_valid = true;
@@ -2051,12 +2353,31 @@ void update_forecast_item(int index, String day, String temp, String desc, Strin
     }
 }
 
+// "In fascia": modalita' automatica e mezz'ora corrente attiva nel programma.
+// end_slot = fine della fascia in corso (esclusiva, 48 = 24:00).
+static bool schedule_comfort_now(int *end_slot) {
+    if (thermo.getControlMode() != Thermostat::ControlMode::AUTO) return false;
+    const time_t now = time(NULL);
+    struct tm tmv;
+    if (now < 1704067200 || !localtime_r(&now, &tmv)) return false;
+    const int day = (tmv.tm_wday + 6) % 7;
+    const int slot = tmv.tm_hour * 2 + (tmv.tm_min >= 30 ? 1 : 0);
+    const uint64_t slots = configManager.data.weekSchedule[day].timeSlots;
+    if (((slots >> slot) & 1ULL) == 0ULL) return false;
+    int end = slot;
+    while (end < 48 && ((slots >> end) & 1ULL) != 0ULL) end++;
+    if (end_slot) *end_slot = end;
+    return true;
+}
+
 // Impostato dal server web (altro task); letto solo qui, nel task dell'interfaccia.
 static volatile bool impegni_dirty = false;
 
 void ui_impegni_changed() {
     impegni_dirty = true;
 }
+
+static void update_setup_page();
 
 void update_ui() {
     update_backlight();
@@ -2083,7 +2404,7 @@ void update_ui() {
     if (act == scr_main) {
         static char last_daytime[64] = {0};
         static int last_boost_visual_state = -1;
-        static char last_boost_text[32] = {0};
+        static char last_boost_text[48] = {0};
 
         time_t now = time(NULL);
         struct tm timeinfo;
@@ -2142,8 +2463,16 @@ void update_ui() {
             set_label_text_if_changed(ui_lbl_press_val, press_buf);
         }
 
+        // Stati del pulsante (il tocco: acceso -> spegne, altrimenti -> boost)
+        //  0 non disponibile (grigio)      1 boost (arancione)
+        //  2 acceso fuori fascia (rosso)   3 spento fuori fascia (blu)
+        //  4 in fascia, sta scaldando (arancione)
+        //  5 in fascia, temperatura raggiunta (verde)
+        //  6 fascia saltata con "spegni" fino alla sua fine (blu)
         int boost_visual_state = 0;
-        char boost_text[32] = {0};
+        char boost_text[48] = {0};
+        int comfort_end_slot = -1;
+        const bool in_comfort = schedule_comfort_now(&comfort_end_slot);
 
         if (!sensor_ok) {
             boost_visual_state = 0;
@@ -2155,13 +2484,31 @@ void update_ui() {
             snprintf(boost_text, sizeof(boost_text), "Pausa sicurezza\n-%ld min", rem_min);
         } else if (!thermo.isRelayOnline()) {
             boost_visual_state = 0;
-            snprintf(boost_text, sizeof(boost_text), "Verifica\nraggiungibilita' rele'");
+            snprintf(boost_text, sizeof(boost_text), "Verifica\nraggiungibilità relè");
         } else if (thermo.isBoostActive()) {
             boost_visual_state = 1;
             long rem = thermo.getBoostRemainingSeconds();
             long rem_min = (rem + 59) / 60; // arrotondamento per eccesso
             if (rem_min < 1) rem_min = 1;
             snprintf(boost_text, sizeof(boost_text), "Che caldo!!!\n-%ld min", rem_min);
+        } else if (thermo.isScheduleSkipped()) {
+            // Fascia saltata con "spegni": il tocco apre il boost, che la riattiva
+            boost_visual_state = 6;
+            const time_t until = thermo.getScheduleSkipUntil();
+            struct tm tu;
+            if (until && localtime_r(&until, &tu)) {
+                snprintf(boost_text, sizeof(boost_text), "Spento\nfino alle %02d:%02d", tu.tm_hour, tu.tm_min);
+            } else {
+                snprintf(boost_text, sizeof(boost_text), "Spento");
+            }
+        } else if (in_comfort && thermo.isHeatingState()) {
+            boost_visual_state = 4;
+            char end_buf[6];
+            get_time_string_from_slot(comfort_end_slot, end_buf);
+            snprintf(boost_text, sizeof(boost_text), "Riscaldamento acceso\nfino alle %s", end_buf);
+        } else if (in_comfort) {
+            boost_visual_state = 5;
+            snprintf(boost_text, sizeof(boost_text), "Temperatura raggiunta\n%.1f\xC2\xB0", thermo.getTarget());
         } else if (thermo.isHeatingState()) {
             boost_visual_state = 2;
             snprintf(boost_text, sizeof(boost_text), "Acceso\n(Spegni)");
@@ -2171,10 +2518,11 @@ void update_ui() {
         }
 
         if (btn_boost && boost_visual_state != last_boost_visual_state) {
-            lv_color_t color = lv_color_hex(0x3498DB);
-            if (boost_visual_state == 0) color = lv_color_hex(0x555555);
-            else if (boost_visual_state == 1) color = lv_color_hex(0xE67E22);
-            else if (boost_visual_state == 2) color = lv_color_hex(0xC0392B);
+            lv_color_t color = lv_color_hex(UI_COL_ACCENT);
+            if (boost_visual_state == 0) color = lv_color_hex(UI_COL_NEUTRAL);
+            else if (boost_visual_state == 1 || boost_visual_state == 4) color = lv_color_hex(UI_COL_HEAT);
+            else if (boost_visual_state == 2) color = lv_color_hex(UI_COL_DANGER);
+            else if (boost_visual_state == 5) color = lv_color_hex(UI_COL_OK);
             lv_obj_set_style_bg_color(btn_boost, color, 0);
             if (boost_visual_state == 0) lv_obj_add_state(btn_boost, LV_STATE_DISABLED);
             else lv_obj_remove_state(btn_boost, LV_STATE_DISABLED);
@@ -2190,36 +2538,90 @@ void update_ui() {
         update_main_info_label(false);
     }
     
+    update_provision_popup();
+
     if (act == scr_setup) {
-        static char last_setup_ssid[48] = {0};
-        static char last_setup_ip[48] = {0};
-        static char last_setup_gw[48] = {0};
+        update_setup_page();
+    }
+}
 
-        if (WiFi.status() == WL_CONNECTED) {
-            char ssid_buf[48];
-            char ip_buf[48];
-            char gw_buf[48];
-            snprintf(ssid_buf, sizeof(ssid_buf), "SSID: %s", WiFi.SSID().c_str());
-            snprintf(ip_buf, sizeof(ip_buf), "IP: %s", WiFi.localIP().toString().c_str());
-            snprintf(gw_buf, sizeof(gw_buf), "Gateway: %s", WiFi.gatewayIP().toString().c_str());
+// Qualita' del segnale Wi-Fi da RSSI (dBm), con colore.
+static const char *rssi_quality(int rssi, uint32_t *color) {
+    if (rssi >= -60) { *color = COL_ST_OK;    return "ottimo"; }
+    if (rssi >= -70) { *color = COL_ST_OK;    return "buono"; }
+    if (rssi >= -80) { *color = COL_ST_HEAT;  return "sufficiente"; }
+    *color = COL_ST_FAULT;
+    return "debole";
+}
 
-            if (strcmp(ssid_buf, last_setup_ssid) != 0) {
-                set_label_text_if_changed(lbl_setup_ssid, ssid_buf);
-                strncpy(last_setup_ssid, ssid_buf, sizeof(last_setup_ssid) - 1);
-                last_setup_ssid[sizeof(last_setup_ssid) - 1] = '\0';
-            }
-            if (strcmp(ip_buf, last_setup_ip) != 0) {
-                set_label_text_if_changed(lbl_setup_ip, ip_buf);
-                strncpy(last_setup_ip, ip_buf, sizeof(last_setup_ip) - 1);
-                last_setup_ip[sizeof(last_setup_ip) - 1] = '\0';
-            }
-            if (strcmp(gw_buf, last_setup_gw) != 0) {
-                set_label_text_if_changed(lbl_setup_gw, gw_buf);
-                strncpy(last_setup_gw, gw_buf, sizeof(last_setup_gw) - 1);
-                last_setup_gw[sizeof(last_setup_gw) - 1] = '\0';
-            }
-        } else {
-            set_label_text_if_changed(lbl_setup_ssid, "SSID: Disconnesso");
-        }
+// Cambia colore solo se diverso (evita ridisegni a ogni aggiornamento).
+static void set_label_color_if_changed(lv_obj_t *l, uint32_t color) {
+    if (!l) return;
+    const lv_color_t c = lv_color_hex(color);
+    if (!lv_color_eq(lv_obj_get_style_text_color(l, LV_PART_MAIN), c)) {
+        lv_obj_set_style_text_color(l, c, 0);
+    }
+}
+
+static void update_setup_page() {
+    char buf[64];
+    uint32_t col = UI_COL_TEXT;
+
+    // --- Display ---
+    if (WiFi.status() == WL_CONNECTED) {
+        snprintf(buf, sizeof(buf), "Rete: %s", WiFi.SSID().c_str());
+        set_label_text_if_changed(lbl_setup_ssid, buf);
+        snprintf(buf, sizeof(buf), "IP: %s", WiFi.localIP().toString().c_str());
+        set_label_text_if_changed(lbl_setup_ip, buf);
+        snprintf(buf, sizeof(buf), "Gateway: %s", WiFi.gatewayIP().toString().c_str());
+        set_label_text_if_changed(lbl_setup_gw, buf);
+        const int rssi = WiFi.RSSI();
+        const char *q = rssi_quality(rssi, &col);
+        snprintf(buf, sizeof(buf), "Segnale: %d dBm (%s)", rssi, q);
+        set_label_text_if_changed(lbl_setup_rssi, buf);
+        set_label_color_if_changed(lbl_setup_rssi, col);
+    } else {
+        set_label_text_if_changed(lbl_setup_ssid, "Rete: non connesso");
+        set_label_text_if_changed(lbl_setup_ip, "IP: --");
+        set_label_text_if_changed(lbl_setup_gw, "Gateway: --");
+        set_label_text_if_changed(lbl_setup_rssi, "Segnale: --");
+        set_label_color_if_changed(lbl_setup_rssi, COL_ST_FAULT);
+    }
+
+    // --- Rele' ---
+    const bool online = thermo.isRelayOnline();
+    const String fw = thermo.getRelayFw();
+    if (online) {
+        if (fw.length() > 0) snprintf(buf, sizeof(buf), "Stato: online (fw %s)", fw.c_str());
+        else snprintf(buf, sizeof(buf), "Stato: online");
+        set_label_text_if_changed(lbl_relay_state, buf);
+        set_label_color_if_changed(lbl_relay_state, COL_ST_OK);
+    } else {
+        set_label_text_if_changed(lbl_relay_state, "Stato: non raggiungibile");
+        set_label_color_if_changed(lbl_relay_state, COL_ST_FAULT);
+    }
+
+    const String ip = thermo.getRelayIP();
+    snprintf(buf, sizeof(buf), "IP: %s", (ip.length() == 0 || ip == "0.0.0.0") ? "--" : ip.c_str());
+    set_label_text_if_changed(lbl_relay_ip, buf);
+
+    if (online) {
+        const bool on = thermo.isHeatingState();
+        set_label_text_if_changed(lbl_relay_out, on ? "Uscita: accesa" : "Uscita: spenta");
+        set_label_color_if_changed(lbl_relay_out, on ? COL_ST_HEAT : UI_COL_TEXT);
+    } else {
+        set_label_text_if_changed(lbl_relay_out, "Uscita: --");
+        set_label_color_if_changed(lbl_relay_out, UI_COL_TEXT);
+    }
+
+    const int relay_rssi = thermo.getRelayRssi();
+    if (online && relay_rssi != 0) {
+        const char *q = rssi_quality(relay_rssi, &col);
+        snprintf(buf, sizeof(buf), "Segnale: %d dBm (%s)", relay_rssi, q);
+        set_label_text_if_changed(lbl_relay_rssi, buf);
+        set_label_color_if_changed(lbl_relay_rssi, col);
+    } else {
+        set_label_text_if_changed(lbl_relay_rssi, online ? "Segnale: n/d (firmware vecchio)" : "Segnale: --");
+        set_label_color_if_changed(lbl_relay_rssi, UI_COL_TEXT_DIM);
     }
 }

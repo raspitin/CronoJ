@@ -22,6 +22,11 @@ void ui_show_splash();
 void ui_splash_show_wifi_setup(uint32_t timeout_s); // Access Point aperto: istruzioni
 void ui_splash_config_mode(); // Portale chiuso senza configurazione
 void ui_splash_show_status(const char *text); // Testo di stato in basso nella splash
+// Portale di configurazione: pulsante WPS e relativa vista
+bool ui_splash_take_wps_request();   // true una volta dopo il tocco su "Configura con WPS"
+bool ui_splash_take_wps_back();      // true una volta dopo il tocco su "Annulla"/"Indietro"
+void ui_splash_show_wps(uint32_t remaining_s, const char *msg, bool failed);
+void ui_splash_set_countdown(uint32_t remaining_s);
 void update_ui();
 void ui_impegni_changed();   // chiamabile da altri task: la pagina Impegni si ricarica
 void ui_show_ota_screen(uint8_t progress_pct);

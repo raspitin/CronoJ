@@ -19,6 +19,29 @@
 #include "mqtt_manager.h"
 #include "influx_manager.h" 
 #include "ota_manager.h"
+#include "wifi_provision.h"
+
+// WPS o configurazione del rele' in corso: il display lascia temporaneamente
+// la rete di casa, quindi niente riconnessioni automatiche ne' servizi di rete.
+static bool provision_busy() {
+    const WpsState w = wps_state();
+    return relay_prov_busy() || w == WpsState::Running || w == WpsState::Connecting;
+}
+
+static void provision_loop() {
+    static unsigned long wps_ok_ms = 0;
+    const WpsState w = wps_tick();
+    if (w == WpsState::Success) {
+        // Nuova rete via WPS dalla pagina Setup: riavvio pulito, poi si configura il rele'.
+        if (wps_ok_ms == 0) {
+            wps_ok_ms = millis();
+            relay_prov_request_after_boot();
+        } else if (millis() - wps_ok_ms > 3000) {
+            ESP.restart();
+        }
+    }
+    if (relay_prov_busy()) relay_prov_tick();
+}
 
 // FIX RIAVVIO: Watchdog a 30 secondi
 #define WDT_TIMEOUT 30 
@@ -226,6 +249,12 @@ void setup() {
         } else {
             logMsg("Relè non raggiungibile/verificato al boot (controlla rete e servizio relè).", LOG_WARNING);
         }
+        // Rete appena configurata (portale o WPS): se il rele' non compare sulla
+        // rete, il display gli passa le credenziali tramite la sua rete Relay_Setup.
+        if (relay_prov_take_boot_request()) {
+            logMsg("Nuova rete Wi-Fi: verifica/configurazione automatica del relè");
+            relay_prov_begin(true);
+        }
         setup_web_server();
     }
 
@@ -260,8 +289,10 @@ void loop() {
         return;
     }
 
-    if (isOnline) {
-        mqtt_loop(); 
+    provision_loop();
+
+    if (isOnline && !provision_busy()) {
+        mqtt_loop();
         influx.loop();
         unsigned long now = millis();
 
@@ -353,7 +384,9 @@ void loop() {
         lastRelayState = currentRelayState;
     }
 
-    if (millis() - last_wifi_check > 60000) {
+    if (provision_busy()) {
+        last_wifi_check = millis();   // nessuna riconnessione mentre si configura
+    } else if (millis() - last_wifi_check > 60000) {
         if (WiFi.status() != WL_CONNECTED) {
             Serial.println("WiFi perso! Tento riconnessione...");
             network_stop_mdns();

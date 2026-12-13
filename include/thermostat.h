@@ -47,6 +47,8 @@ public:
     // Toggle Override
     void toggleOverride(); 
     bool isOverrideActive();
+    bool isScheduleSkipped();        // fascia in corso saltata con il pulsante "spegni"
+    time_t getScheduleSkipUntil();   // fine del salto (epoch), 0 se non attivo
     void setControlMode(ControlMode mode);
     ControlMode getControlMode() const;
     const char *getControlModeName() const;
@@ -59,6 +61,8 @@ public:
     void checkHeartbeat(bool force = false);
     bool isRelayOnline(); 
     String getRelayIP();
+    int getRelayRssi();     // dBm, 0 = non disponibile (rele' offline o firmware < 1.2)
+    String getRelayFw();    // versione firmware del rele', "" se non nota
     bool verifyRelayAvailability(bool force = false);
 
 private:
@@ -90,6 +94,7 @@ private:
     time_t _boostEndTime = 0;
     ControlMode _controlMode = ControlMode::AUTO;
     float _manualTargetTemp = 22.0f;
+    time_t _scheduleSkipUntil = 0;
 
     // Sicurezza: durata accensione e pausa forzata
     bool _heatingTracked = false;
@@ -105,6 +110,8 @@ private:
     WiFiUDP _discoveryUdp;
     IPAddress _relayIP;     
     bool _relayOnline = false;
+    int _relayRssi = 0;
+    String _relayFw;
     unsigned long _lastHeartbeat = 0;
     unsigned long _lastDiscoverySentMs = 0;
     unsigned long _lastRelayStatusCheckMs = 0;

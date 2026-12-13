@@ -6,6 +6,11 @@
 #include <HTTPClient.h>
 #include "secrets.h"
 #include <time.h>
+#include <mbedtls/md.h>
+
+#ifndef RELAY_CMD_KEY
+#error "Definire RELAY_CMD_KEY in secrets.h (uguale a quella del rele')"
+#endif
 
 #define SENSOR_READ_INTERVAL 2000 
 #define RELAY_TIMEOUT_MS 15000 
@@ -239,12 +244,26 @@ bool Thermostat::queryRelayStatus(bool *is_on) {
         return false;
     }
 
+    // Campi aggiuntivi (firmware rele' >= 1.2): segnale Wi-Fi e versione.
+    const int rssi_pos = payload.indexOf("\"rssi\":");
+    _relayRssi = (rssi_pos >= 0) ? payload.substring(rssi_pos + 7).toInt() : 0;
+    const int fw_pos = payload.indexOf("\"fw\":\"");
+    if (fw_pos >= 0) {
+        const int fw_end = payload.indexOf('"', fw_pos + 6);
+        _relayFw = (fw_end > fw_pos) ? payload.substring(fw_pos + 6, fw_end) : String();
+    } else {
+        _relayFw = "";
+    }
+
     _relayOnline = true;
     _lastHeartbeat = millis();
     _lastRelayStatusCheckMs = millis();
     if (is_on) *is_on = parsed_on;
     return true;
 }
+
+int Thermostat::getRelayRssi() { return _relayOnline ? _relayRssi : 0; }
+String Thermostat::getRelayFw() { return _relayFw; }
 
 bool Thermostat::verifyRelayAvailability(bool force) {
     checkHeartbeat(force);
@@ -261,6 +280,38 @@ bool Thermostat::verifyRelayAvailability(bool force) {
     return true;
 }
 
+// Comando firmato per il rele' (firmware >= 1.4): sfida da GET /nonce, poi
+// sig = HMAC-SHA256(RELAY_CMD_KEY, "<on|off>|<sfida>"). Restituisce la query
+// "?n=...&sig=..." oppure "" se la sfida non arriva.
+static String relay_signed_query(const IPAddress &ip, const char *cmd) {
+    HTTPClient http;
+    http.setTimeout(1500);
+    if (!http.begin("http://" + ip.toString() + "/nonce")) return String();
+    const int code = http.GET();
+    const String payload = (code == HTTP_CODE_OK) ? http.getString() : String();
+    http.end();
+    const int p = payload.indexOf("\"nonce\":\"");
+    if (code != HTTP_CODE_OK || p < 0) {
+        Serial.printf("Comando relè KO: sfida non ricevuta (HTTP %d)\n", code);
+        return String();
+    }
+    const String nonce = payload.substring(p + 9, p + 9 + 32);
+    if (nonce.length() != 32) return String();
+
+    String msg = String(cmd) + "|" + nonce;
+    uint8_t mac[32];
+    const mbedtls_md_info_t *md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    if (mbedtls_md_hmac(md, (const unsigned char *)RELAY_CMD_KEY, strlen(RELAY_CMD_KEY),
+                        (const unsigned char *)msg.c_str(), msg.length(), mac) != 0) {
+        return String();
+    }
+    static const char h[] = "0123456789abcdef";
+    char sig[65];
+    for (int i = 0; i < 32; i++) { sig[2 * i] = h[mac[i] >> 4]; sig[2 * i + 1] = h[mac[i] & 0x0F]; }
+    sig[64] = '\0';
+    return "?n=" + nonce + "&sig=" + sig;
+}
+
 bool Thermostat::sendRelayCommand(const char *endpoint, bool expected_on) {
     if (!verifyRelayAvailability(true)) {
         Serial.println("Comando relè KO: relè non disponibile");
@@ -273,8 +324,14 @@ bool Thermostat::sendRelayCommand(const char *endpoint, bool expected_on) {
     }
     _lastRelayCmdAttemptMs = millis();
 
+    const String query = relay_signed_query(_relayIP, endpoint + 1);   // "on" / "off"
+    if (query.length() == 0) {
+        _relayOnline = false;
+        return false;
+    }
+
     HTTPClient http;
-    String url = "http://" + _relayIP.toString() + endpoint;
+    String url = "http://" + _relayIP.toString() + endpoint + query;
     http.setTimeout(1500);
     if (!http.begin(url)) {
         Serial.println("Comando relè KO: begin HTTP fallito");
@@ -283,6 +340,12 @@ bool Thermostat::sendRelayCommand(const char *endpoint, bool expected_on) {
     }
 
     const int code = http.GET();
+    if (code == 403) {
+        // Il rele' e' raggiungibile ma rifiuta la firma: non e' un problema di rete.
+        Serial.printf("Comando relè KO: firma rifiutata (RELAY_CMD_KEY diversa?) endpoint=%s\n", endpoint);
+        http.end();
+        return false;
+    }
     if (code != HTTP_CODE_OK) {
         Serial.printf("Comando relè KO: HTTP %d endpoint=%s\n", code, endpoint);
         http.end();
@@ -331,6 +394,7 @@ bool Thermostat::startBoost(int minutes) {
     _boostActive = true;
     _boostEndTime = time(NULL) + (minutes * 60);
     _controlMode = ControlMode::AUTO;
+    _scheduleSkipUntil = 0;   // richiesta esplicita di calore: a fine boost riprende il programma
     return true;
 }
 
@@ -352,22 +416,73 @@ long Thermostat::getBoostRemainingSeconds() {
     return (long)difftime(_boostEndTime, time(NULL));
 }
 
+// Fine (epoch) della fascia di comfort in corso, 0 se adesso non si e' in fascia.
+// Se la fascia arriva a mezzanotte e prosegue il giorno dopo, conta anche quella parte.
+static time_t comfort_run_end(time_t now) {
+    struct tm tmv;
+    if (now < 1704067200 || !localtime_r(&now, &tmv)) return 0;
+    const int day = (tmv.tm_wday + 6) % 7;
+    const int slot = tmv.tm_hour * 2 + (tmv.tm_min >= 30 ? 1 : 0);
+    const uint64_t slots = configManager.data.weekSchedule[day].timeSlots;
+    if (((slots >> slot) & 1ULL) == 0ULL) return 0;
+    int end = slot;
+    while (end < 48 && ((slots >> end) & 1ULL) != 0ULL) end++;
+
+    struct tm mid = tmv;
+    mid.tm_hour = 0; mid.tm_min = 0; mid.tm_sec = 0; mid.tm_isdst = -1;
+    time_t until = mktime(&mid) + (time_t)end * 1800;
+    if (end == 48) {
+        const uint64_t next = configManager.data.weekSchedule[(day + 1) % 7].timeSlots;
+        int e2 = 0;
+        while (e2 < 48 && ((next >> e2) & 1ULL) != 0ULL) e2++;
+        until += (time_t)e2 * 1800;
+    }
+    return until;
+}
+
+// Pulsante "spegni" del display. Non e' piu' uno spegnimento permanente
+// (FORCE_OFF restava attivo per giorni, con il programma sospeso): si torna
+// in automatico e, se si e' in una fascia di accensione, la si salta fino
+// alla sua fine; poi il programma riprende da solo.
 void Thermostat::toggleOverride() {
     if (_controlMode == ControlMode::FORCE_OFF) {
-        _controlMode = ControlMode::AUTO;
-    } else {
-        _controlMode = ControlMode::FORCE_OFF;
-        stopBoost();
-        if (isHeating) {
-            (void)stopHeating();
-        }
+        _controlMode = ControlMode::AUTO;   // spento da remoto (MQTT): riattiva il programma
+        _scheduleSkipUntil = 0;
+        return;
     }
+    stopBoost();
+    _controlMode = ControlMode::AUTO;
+    const time_t now = time(NULL);
+    const time_t until = comfort_run_end(now);
+    if (until > now) {
+        _scheduleSkipUntil = until;
+        struct tm tmv;
+        localtime_r(&until, &tmv);
+        Serial.printf("Fascia saltata: riscaldamento spento fino alle %02d:%02d\n", tmv.tm_hour, tmv.tm_min);
+    }
+    if (isHeating) {
+        (void)stopHeating();
+    }
+}
+
+bool Thermostat::isScheduleSkipped() {
+    if (_scheduleSkipUntil == 0) return false;
+    if (time(NULL) >= _scheduleSkipUntil) {
+        _scheduleSkipUntil = 0;
+        return false;
+    }
+    return true;
+}
+
+time_t Thermostat::getScheduleSkipUntil() {
+    return isScheduleSkipped() ? _scheduleSkipUntil : 0;
 }
 
 bool Thermostat::isOverrideActive() { return _controlMode != ControlMode::AUTO; }
 
 void Thermostat::setControlMode(ControlMode mode) {
     _controlMode = mode;
+    _scheduleSkipUntil = 0;
     if (mode != ControlMode::AUTO) {
         stopBoost();
     }
@@ -517,7 +632,8 @@ void Thermostat::run() {
                 break;
             case ControlMode::AUTO:
             default:
-                targetTemp = getScheduledTarget();
+                // Fascia saltata dal pulsante del display: spento fino alla sua fine
+                targetTemp = isScheduleSkipped() ? TARGET_HEAT_OFF : getScheduledTarget();
                 break;
         }
     }
