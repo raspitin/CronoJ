@@ -42,56 +42,99 @@ void Thermostat::setup() {
     // Usiamo Wire1 per evitare il conflitto con il Touch (che usa Wire su 19/20).
     // setPins evita di fare begin() qui: il primo begin lo fa la libreria sensori.
     Wire1.setPins(I2C_SDA_PIN, I2C_SCL_PIN);
-    delay(50); 
+    delay(50);
 
-    // Passiamo &Wire1 anche all'AHT20
-    bool aht_ok = aht.begin(&Wire1);
-    
-    // Il BMP280 è già stato legato a &Wire1 nel costruttore
-    uint8_t bmp_addr = 0;
-    Wire1.beginTransmission(0x76);
-    if (Wire1.endTransmission() == 0) {
-        bmp_addr = 0x76;
-    } else {
-        Wire1.beginTransmission(0x77);
-        if (Wire1.endTransmission() == 0) {
-            bmp_addr = 0x77;
-        }
-    }
-    bool bmp_ok = (bmp_addr != 0) ? bmp.begin(bmp_addr) : false;
-    Wire1.setClock(100000);
-
-    if (aht_ok && bmp_ok) {
-        Serial.println("Sensori AHT20 e BMP280 OK su Wire1!");
-        sensorsReady = true;
-    } else {
-        Serial.println("ERRORE SENSORI I2C (Wire1)!");
-        if(!aht_ok) Serial.println("- AHT20 mancante");
-        if(!bmp_ok) Serial.println("- BMP280 mancante");
-        sensorsReady = false;
-    }
-    
+    _sensorsSetupDone = true;
+    initSensors();
     readSensors();
 }
 
+void Thermostat::initSensors() {
+    _lastSensorInitAttemptMs = millis();
+
+    if (!_ahtReady) {
+        // Passiamo &Wire1 anche all'AHT20
+        _ahtReady = aht.begin(&Wire1);
+    }
+
+    if (!_bmpReady) {
+        // Il BMP280 è già stato legato a &Wire1 nel costruttore
+        uint8_t bmp_addr = 0;
+        Wire1.beginTransmission(0x76);
+        if (Wire1.endTransmission() == 0) {
+            bmp_addr = 0x76;
+        } else {
+            Wire1.beginTransmission(0x77);
+            if (Wire1.endTransmission() == 0) {
+                bmp_addr = 0x77;
+            }
+        }
+        _bmpReady = (bmp_addr != 0) ? bmp.begin(bmp_addr) : false;
+    }
+    Wire1.setClock(100000);
+
+    if (_ahtReady && _bmpReady) {
+        Serial.println("Sensori AHT20 e BMP280 OK su Wire1!");
+    } else {
+        Serial.println("ERRORE SENSORI I2C (Wire1)!");
+        if (!_ahtReady) Serial.println("- AHT20 mancante: riscaldamento bloccato");
+        if (!_bmpReady) Serial.println("- BMP280 mancante: pressione non disponibile");
+    }
+}
+
 void Thermostat::readSensors() {
-    if (!sensorsReady) return;
-    
-    unsigned long now = millis();
+    const unsigned long now = millis();
+
+    // Sensore mancante: ritenta periodicamente l'inizializzazione
+    // (solo dopo setup(), che configura i pin di Wire1).
+    if (_sensorsSetupDone && (!_ahtReady || !_bmpReady) &&
+        (now - _lastSensorInitAttemptMs) >= SENSOR_REINIT_INTERVAL_MS) {
+        initSensors();
+    }
+    if (!_ahtReady) return;
+
     if (now - last_read_time < SENSOR_READ_INTERVAL && last_read_time > 0) return;
+    last_read_time = now;
 
     sensors_event_t humidity, temp;
-    aht.getEvent(&humidity, &temp); 
+    const bool read_ok = aht.getEvent(&humidity, &temp);
+    const float t = temp.temperature;
+    const float h = humidity.relative_humidity;
 
-    cached_temp = temp.temperature;
-    cached_hum = humidity.relative_humidity;
-    cached_press = bmp.readPressure() / 100.0F; 
+    // Accetta solo letture plausibili: altrimenti restano valide le ultime buone
+    // finche' non scade SENSOR_STALE_TIMEOUT_MS (vedi isSensorOk()).
+    if (read_ok && !isnan(t) && !isnan(h) &&
+        t > SENSOR_TEMP_MIN_C && t < SENSOR_TEMP_MAX_C &&
+        h >= 0.0f && h <= 100.0f) {
+        cached_temp = t;
+        cached_hum = h;
+        this->currentTemp = cached_temp + configManager.data.tempOffset;
+        this->currentHumidity = cached_hum;
+        _hasValidReading = true;
+        _lastValidReadMs = now;
+    }
 
-    // Aggiorna variabili di stato
-    this->currentTemp = cached_temp + configManager.data.tempOffset; 
-    this->currentHumidity = cached_hum;
+    if (_bmpReady) {
+        const float p = bmp.readPressure() / 100.0F;
+        if (!isnan(p) && p > 300.0f && p < 1100.0f) cached_press = p;
+    }
+}
 
-    last_read_time = now;
+bool Thermostat::isSensorOk() {
+    readSensors();
+    return _ahtReady && _hasValidReading &&
+           (millis() - _lastValidReadMs) < SENSOR_STALE_TIMEOUT_MS;
+}
+
+bool Thermostat::isSafetyLockoutActive() {
+    return _safetyLockout;
+}
+
+long Thermostat::getSafetyLockoutRemainingSeconds() {
+    if (!_safetyLockout) return 0;
+    const unsigned long elapsed = millis() - _safetyLockoutStartMs;
+    if (elapsed >= HEATING_SAFETY_PAUSE_MS) return 0;
+    return (long)((HEATING_SAFETY_PAUSE_MS - elapsed) / 1000UL);
 }
 
 float Thermostat::getCurrentTemp() {
@@ -257,12 +300,13 @@ bool Thermostat::sendRelayCommand(const char *endpoint, bool expected_on) {
 
     Serial.printf("Comando relè OK: endpoint=%s stato=%s\n", endpoint, expected_on ? "ON" : "OFF");
     isHeating = expected_on;
+    if (expected_on) _lastRelayKeepaliveMs = millis();
     return true;
 }
 
 // ... Logica Boost ...
 bool Thermostat::startBoost(int minutes) {
-    if (!verifyRelayAvailability(true)) {
+    if (!isSensorOk() || _safetyLockout || !verifyRelayAvailability(true)) {
         _boostActive = false;
         _boostEndTime = 0;
         return false;
@@ -337,6 +381,11 @@ const char *Thermostat::getControlModeName() const {
 }
 
 bool Thermostat::startHeating() {
+    // Mai accendere senza letture valide o durante la pausa di sicurezza.
+    if (!isSensorOk() || _safetyLockout) {
+        Serial.println("Accensione negata: sensori non validi o pausa di sicurezza attiva");
+        return false;
+    }
     #ifdef RELAY_PIN
     if (RELAY_PIN >= 0) {
         digitalWrite(RELAY_PIN, RELAY_ACTIVE_LOW ? LOW : HIGH);
@@ -373,10 +422,75 @@ float Thermostat::getScheduledTarget() {
     return isComfort ? TARGET_HEAT_ON : TARGET_HEAT_OFF;
 }
 
+// Spegnimento di sicurezza: tenta subito, poi al massimo ogni 5 s
+// (evita di bloccare il ciclo se il rele' non risponde).
+void Thermostat::forceOffThrottled(unsigned long now) {
+    if (!isHeating) return;
+    if (_lastForcedOffAttemptMs != 0 && (now - _lastForcedOffAttemptMs) < 5000UL) return;
+    _lastForcedOffAttemptMs = now;
+    (void)stopHeating();
+}
+
 void Thermostat::run() {
-    readSensors(); 
-    checkHeartbeat(); 
+    readSensors();
+    checkHeartbeat();
     (void)verifyRelayAvailability(false);
+    const unsigned long now = millis();
+
+    // Traccia da quanto tempo il riscaldamento e' acceso senza interruzioni.
+    if (isHeating) {
+        if (!_heatingTracked) {
+            _heatingTracked = true;
+            _heatingOnSinceMs = now;
+        }
+    } else {
+        _heatingTracked = false;
+    }
+
+    // Fine della pausa di sicurezza.
+    if (_safetyLockout && (now - _safetyLockoutStartMs) >= HEATING_SAFETY_PAUSE_MS) {
+        _safetyLockout = false;
+        Serial.println("SICUREZZA: pausa terminata, riprendo il controllo normale");
+    }
+
+    // 1) Guasto sensori: spegni e non decidere nulla sulla base di dati non validi.
+    if (!isSensorOk()) {
+        if (!_sensorFaultLogged) {
+            Serial.println("SICUREZZA: letture sensore non valide, riscaldamento spento");
+            _sensorFaultLogged = true;
+        }
+        stopBoost();
+        forceOffThrottled(now);
+        return;
+    }
+    if (_sensorFaultLogged) {
+        Serial.println("SICUREZZA: letture sensore di nuovo valide");
+        _sensorFaultLogged = false;
+    }
+
+    // 2) Accensione continua troppo lunga: spegni e avvia la pausa forzata.
+    if (isHeating && _heatingTracked && (now - _heatingOnSinceMs) >= HEATING_MAX_CONTINUOUS_MS) {
+        _safetyLockout = true;
+        _safetyLockoutStartMs = now;
+        Serial.printf("SICUREZZA: acceso da oltre %lu min, pausa forzata di %lu min\n",
+                      HEATING_MAX_CONTINUOUS_MS / 60000UL, HEATING_SAFETY_PAUSE_MS / 60000UL);
+        stopBoost();
+        _lastForcedOffAttemptMs = 0;
+        forceOffThrottled(now);
+        return;
+    }
+    if (_safetyLockout) {
+        forceOffThrottled(now);
+        return;
+    }
+
+    // 3) Keepalive al rele' remoto: se il display si blocca, lo slave
+    //    non riceve piu' "/on" e si spegne da solo dopo il suo timeout.
+    if (RELAY_PIN < 0 && isHeating && (now - _lastRelayKeepaliveMs) >= RELAY_KEEPALIVE_INTERVAL_MS) {
+        _lastRelayKeepaliveMs = now;
+        (void)sendRelayCommand("/on", true);
+    }
+
     const bool boostActive = isBoostActive();
 
     if (boostActive) {

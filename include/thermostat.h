@@ -33,6 +33,11 @@ public:
     
     bool isHeatingState();
 
+    // Sicurezza
+    bool isSensorOk();                       // letture valide e recenti
+    bool isSafetyLockoutActive();            // pausa dopo accensione troppo lunga
+    long getSafetyLockoutRemainingSeconds();
+
     // Boost & Manuale
     bool startBoost(int minutes);
     bool stopBoost();
@@ -60,8 +65,14 @@ private:
     // Sensori I2C
     Adafruit_AHTX0 aht;
     Adafruit_BMP280 bmp;
-    bool sensorsReady = false;
-    
+    bool _ahtReady = false;   // temperatura/umidita': indispensabile
+    bool _bmpReady = false;   // pressione: facoltativo
+    bool _sensorsSetupDone = false;
+    bool _hasValidReading = false;
+    unsigned long _lastValidReadMs = 0;
+    unsigned long _lastSensorInitAttemptMs = 0;
+    void initSensors();
+
     // Caching letture
     unsigned long last_read_time;
     float cached_temp;
@@ -79,6 +90,16 @@ private:
     time_t _boostEndTime = 0;
     ControlMode _controlMode = ControlMode::AUTO;
     float _manualTargetTemp = 22.0f;
+
+    // Sicurezza: durata accensione e pausa forzata
+    bool _heatingTracked = false;
+    unsigned long _heatingOnSinceMs = 0;
+    bool _safetyLockout = false;
+    unsigned long _safetyLockoutStartMs = 0;
+    unsigned long _lastRelayKeepaliveMs = 0;
+    bool _sensorFaultLogged = false;
+    unsigned long _lastForcedOffAttemptMs = 0;
+    void forceOffThrottled(unsigned long now);
 
     // Gestione Rete UDP
     WiFiUDP _discoveryUdp;

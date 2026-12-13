@@ -1562,9 +1562,10 @@ void update_ui() {
             }
         }
 
-        float t = thermo.getCurrentTemp();
-        float h = thermo.getHumidity();
-        float p = thermo.getPressure(); 
+        const bool sensor_ok = thermo.isSensorOk();
+        float t = sensor_ok ? thermo.getCurrentTemp() : NAN;
+        float h = sensor_ok ? thermo.getHumidity() : NAN;
+        float p = thermo.getPressure();
 
         if(ui_lbl_temp_val) {
             char temp_buf[12];
@@ -1597,7 +1598,15 @@ void update_ui() {
         int boost_visual_state = 0;
         char boost_text[32] = {0};
 
-        if (!thermo.isRelayOnline()) {
+        if (!sensor_ok) {
+            boost_visual_state = 0;
+            snprintf(boost_text, sizeof(boost_text), "Errore sensori\nrisc. spento");
+        } else if (thermo.isSafetyLockoutActive()) {
+            boost_visual_state = 0;
+            long rem_min = (thermo.getSafetyLockoutRemainingSeconds() + 59) / 60;
+            if (rem_min < 1) rem_min = 1;
+            snprintf(boost_text, sizeof(boost_text), "Pausa sicurezza\n-%ld min", rem_min);
+        } else if (!thermo.isRelayOnline()) {
             boost_visual_state = 0;
             snprintf(boost_text, sizeof(boost_text), "Verifica\nraggiungibilita' rele'");
         } else if (thermo.isBoostActive()) {

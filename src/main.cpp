@@ -268,7 +268,7 @@ void loop() {
             last_influx_system = now;
         }
 
-        if (now - last_influx_sensors > 30000) {
+        if (now - last_influx_sensors > 30000 && thermo.isSensorOk()) {
             // PASSAGGIO CORRETTO: 4 ARGOMENTI (PRESSURE INCLUSA)
             influx.reportSensorMetrics(
                 thermo.getCurrentTemp(), 
@@ -296,6 +296,31 @@ void loop() {
             logMsg("Relè offline: heartbeat non ricevuto", LOG_WARNING);
         }
         lastRelayOnlineState = relayOnlineState;
+    }
+
+    // Allarmi di sicurezza: syslog + evento InfluxDB al cambio di stato
+    static int lastSensorOkState = -1;
+    int sensorOkState = thermo.isSensorOk() ? 1 : 0;
+    if (sensorOkState != lastSensorOkState) {
+        if (sensorOkState == 0) {
+            logMsg("ALLARME: sensori non validi, riscaldamento bloccato", LOG_ERR);
+            influx.reportEvent("safety", "sensor_fault", "Letture sensore non valide: riscaldamento spento");
+        } else if (lastSensorOkState == 0) {
+            logMsg("Sensori di nuovo validi");
+            influx.reportEvent("safety", "sensor_ok", "Letture sensore ripristinate");
+        }
+        lastSensorOkState = sensorOkState;
+    }
+    static bool lastLockoutState = false;
+    bool lockoutState = thermo.isSafetyLockoutActive();
+    if (lockoutState != lastLockoutState) {
+        if (lockoutState) {
+            logMsg("ALLARME: accensione continua oltre il limite, pausa di sicurezza", LOG_WARNING);
+            influx.reportEvent("safety", "max_runtime", "Accensione continua oltre il limite: pausa forzata");
+        } else {
+            logMsg("Pausa di sicurezza terminata");
+        }
+        lastLockoutState = lockoutState;
     }
     web_interface_loop();
 

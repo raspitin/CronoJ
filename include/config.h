@@ -31,6 +31,21 @@
 #define TARGET_HEAT_ON  22.0
 #define TARGET_HEAT_OFF 16.0
 
+// --- SICUREZZA RISCALDAMENTO ---
+// Senza letture valide del sensore per questo tempo -> guasto: riscaldamento spento.
+#define SENSOR_STALE_TIMEOUT_MS     (60UL * 1000UL)
+// Ogni quanto ritentare l'inizializzazione di un sensore non trovato.
+#define SENSOR_REINIT_INTERVAL_MS   (30UL * 1000UL)
+// Letture fuori da questo intervallo (gradi C, valore grezzo) sono considerate guaste.
+#define SENSOR_TEMP_MIN_C           (-10.0f)
+#define SENSOR_TEMP_MAX_C           (50.0f)
+// Accensione continua massima, poi pausa di sicurezza forzata.
+#define HEATING_MAX_CONTINUOUS_MS   (4UL * 60UL * 60UL * 1000UL)   // 4 ore
+#define HEATING_SAFETY_PAUSE_MS     (20UL * 60UL * 1000UL)         // 20 minuti
+// Ogni quanto ripetere "/on" al rele' remoto mentre si scalda.
+// Deve essere molto minore del failsafe dello slave (FAILSAFE_TIMEOUT_MS = 5 min).
+#define RELAY_KEEPALIVE_INTERVAL_MS (60UL * 1000UL)
+
 // --- ALTRI ---
 #define RELAY_ACTIVE_LOW true 
 

@@ -65,9 +65,11 @@ void mqtt_loop() {
 void mqtt_publish_state(float currentTemp, float targetTemp, bool isHeating) {
     if (!mqttClient.connected()) return; // <--- mqttClient
     
-    mqttClient.publish(MQTT_TOPIC_TEMP, String(currentTemp, 1).c_str());   // <--- mqttClient
-    // Pubblica Umidità
-    mqttClient.publish("home/thermostat/humidity", String(thermo.getHumidity(), 0).c_str()); // <--- mqttClient
+    // Con sensori guasti non pubblicare valori finti (0.0)
+    if (thermo.isSensorOk()) {
+        mqttClient.publish(MQTT_TOPIC_TEMP, String(currentTemp, 1).c_str());
+        mqttClient.publish("home/thermostat/humidity", String(thermo.getHumidity(), 0).c_str());
+    }
     
     mqttClient.publish(MQTT_TOPIC_TARGET, String(targetTemp, 1).c_str()); // <--- mqttClient
     mqttClient.publish(MQTT_TOPIC_STATE, isHeating ? "heating" : "off");  // <--- mqttClient

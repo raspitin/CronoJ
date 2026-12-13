@@ -8,18 +8,31 @@
 #define DISCOVERY_PORT 9876
 #define DISCOVERY_MSG "RELAY_HERE_V1"
 
+// FAILSAFE: se il rele' e' acceso e non arriva un nuovo "/on" entro questo tempo
+// (display bloccato, riavviato o senza rete), il rele' si spegne da solo.
+// Il display ripete "/on" ogni RELAY_KEEPALIVE_INTERVAL_MS (1 min).
+#define FAILSAFE_TIMEOUT_MS (5UL * 60UL * 1000UL)
+
 ESP8266WebServer server(80);
 WiFiUDP udp;
 
 unsigned long lastBroadcast = 0;
+unsigned long lastOnCommandMs = 0;
+bool relayOn = false;
+
+void setRelay(bool on) {
+  digitalWrite(RELAY_PIN, on ? LOW : HIGH); // LOW = attivo
+  relayOn = on;
+}
 
 void handleOn() {
-  digitalWrite(RELAY_PIN, LOW); // Attivo
+  setRelay(true);
+  lastOnCommandMs = millis();
   server.send(200, "application/json", "{\"status\":\"ON\"}");
 }
 
 void handleOff() {
-  digitalWrite(RELAY_PIN, HIGH); // Spento
+  setRelay(false);
   server.send(200, "application/json", "{\"status\":\"OFF\"}");
 }
 
@@ -32,7 +45,7 @@ void handleStatus() {
 void setup() {
   Serial.begin(115200);
   pinMode(RELAY_PIN, OUTPUT);
-  digitalWrite(RELAY_PIN, HIGH); // Default OFF
+  setRelay(false); // Default OFF
 
   WiFiManager wm;
   // Rimuoviamo config statica per usare DHCP (più flessibile con Auto-Discovery)
@@ -55,6 +68,12 @@ void setup() {
 
 void loop() {
   server.handleClient();
+
+  // Failsafe: nessun "/on" recente dal display -> spegni.
+  if (relayOn && (millis() - lastOnCommandMs) > FAILSAFE_TIMEOUT_MS) {
+    setRelay(false);
+    Serial.println("FAILSAFE: nessun comando dal display, rele' spento");
+  }
 
   // Invia "Sono Qui" ogni 2 secondi
   if (millis() - lastBroadcast > 2000) {

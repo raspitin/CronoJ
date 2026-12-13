@@ -64,6 +64,7 @@ static const char *index_html = R"rawliteral(
       <p>Umidit&agrave;: <span id="val_hum">--</span> %</p>
       <p>Pressione: <span id="val_press">--</span> hPa</p>
       <p>Stato Rel&egrave;: <span id="val_relay">--</span></p>
+      <p id="val_alarm" style="display:none; color:#c0392b; font-weight:bold;"></p>
     </div>
   </div>
 
@@ -193,6 +194,7 @@ static const char *index_html = R"rawliteral(
   }
 
   function formatOneDecimal(v) {
+    if (v === null || v === undefined) return "--";
     const n = Number(v);
     return Number.isFinite(n) ? n.toFixed(1) : "--";
   }
@@ -204,6 +206,12 @@ static const char *index_html = R"rawliteral(
       document.getElementById('val_hum').innerText = formatOneDecimal(d.hum);
       document.getElementById('val_press').innerText = formatOneDecimal(d.press);
       document.getElementById('val_relay').innerText = d.relay ? "ON" : "OFF";
+      const alarm = document.getElementById('val_alarm');
+      let msg = "";
+      if (d.sensor_ok === false) msg = "Errore sensori: riscaldamento spento";
+      else if (d.safety_lockout) msg = "Pausa di sicurezza (acceso troppo a lungo): ancora " + d.safety_lockout_min + " min";
+      alarm.innerText = msg;
+      alarm.style.display = msg ? "block" : "none";
     });
   }
 
@@ -369,11 +377,20 @@ void setup_web_server() {
         auto round1 = [](float v) {
             return std::round(v * 10.0f) / 10.0f;
         };
-        doc["temp"] = round1(thermo.getCurrentTemp());
-        doc["hum"] = round1(thermo.getHumidity());
+        const bool sensor_ok = thermo.isSensorOk();
+        if (sensor_ok) {
+            doc["temp"] = round1(thermo.getCurrentTemp());
+            doc["hum"] = round1(thermo.getHumidity());
+        } else {
+            doc["temp"] = nullptr;
+            doc["hum"] = nullptr;
+        }
         doc["press"] = round1(thermo.getPressure());
         doc["target"] = round1(thermo.getTarget());
         doc["relay"] = thermo.isHeatingState();
+        doc["sensor_ok"] = sensor_ok;
+        doc["safety_lockout"] = thermo.isSafetyLockoutActive();
+        doc["safety_lockout_min"] = (thermo.getSafetyLockoutRemainingSeconds() + 59) / 60;
 
         String response;
         serializeJson(doc, response);
