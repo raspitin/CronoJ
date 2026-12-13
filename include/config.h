@@ -53,6 +53,15 @@
 #define WIFI_SETUP_AP_SSID "Termostato_Setup"
 // Vuoto = AP aperto. Se impostata, usare una password WPA2 di almeno 8 caratteri.
 #define WIFI_SETUP_AP_PASSWORD ""
+// Durata massima del portale di configurazione (secondi)
+#define WIFI_SETUP_PORTAL_TIMEOUT_S 180
+
+// --- RETROILLUMINAZIONE ---
+// Dopo DISPLAY_DIM_AFTER_MS senza tocchi lo schermo si abbassa; il primo tocco
+// lo riaccende soltanto (non attiva pulsanti).
+#define DISPLAY_BRIGHTNESS_ACTIVE 0.5f
+#define DISPLAY_BRIGHTNESS_DIM    0.08f
+#define DISPLAY_DIM_AFTER_MS      (5UL * 60UL * 1000UL)
 
 // --- MQTT CONFIG ---
 #define MQTT_SERVER "192.168.1.140" // IP del tuo Geekom Air 12

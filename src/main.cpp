@@ -185,6 +185,10 @@ void setup() {
     if (!isOnline) {
         ui_splash_config_mode();
     }
+
+    // Sensori I2C: locali, vanno inizializzati anche senza rete
+    // (altrimenti offline la home resta senza dati e scatta l'allarme sensori).
+    thermo.setup();
     
     if (isOnline) {
         syslog.server(SYSLOG_SERVER, SYSLOG_PORT);
@@ -208,8 +212,6 @@ void setup() {
 
         influx.begin();
         influx.reportEvent("system", "boot", "Device restarted");
-
-        thermo.setup();
 
         logMsg("Verifica Relè...");
         thermo.checkHeartbeat(true); 

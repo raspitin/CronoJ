@@ -9,6 +9,7 @@
 #include "config_manager.h"
 #include "thermostat.h"
 #include "config.h"
+#include "ui.h"
 
 extern Thermostat thermo;
 
@@ -46,6 +47,13 @@ static const char *index_html = R"rawliteral(
     .mode-off { background-color: #f0f0f0; }
     #ota_progress { width: 100%; height: 18px; margin-top: 10px; }
     #ota_status { margin-top: 8px; color: #555; }
+    .imp-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid #eee; }
+    .imp-date { min-width: 110px; font-weight: bold; color: #e67e22; }
+    .imp-text { flex: 1; word-break: break-word; }
+    .imp-row.past .imp-date, .imp-row.past .imp-text { color: #999; }
+    button.del { background-color: #c0392b; margin-top: 0; padding: 6px 12px; }
+    button.del:hover { background-color: #962d22; }
+    #imp_status { margin-top: 8px; color: #555; }
   </style>
 </head>
 <body>
@@ -53,6 +61,7 @@ static const char *index_html = R"rawliteral(
   <div class="tabs">
     <div class="tab active" onclick="openTab('dashboard', this)">Dashboard</div>
     <div class="tab" onclick="openTab('schedule', this)">Programma</div>
+    <div class="tab" onclick="openTab('impegni', this)">Impegni</div>
     <div class="tab" onclick="openTab('setup', this)">Setup</div>
   </div>
 
@@ -76,6 +85,21 @@ static const char *index_html = R"rawliteral(
         <div id="grid_container" class="schedule-grid"></div>
       </div>
       <button onclick="saveSchedule()">Salva Programmazione</button>
+    </div>
+  </div>
+
+  <div id="impegni" class="content">
+    <div class="card">
+      <h2>Nuovo impegno</h2>
+      <label>Data:</label> <input type="date" id="imp_date">
+      <label>Testo:</label> <input type="text" id="imp_text" maxlength="100" placeholder="es. Manutenzione caldaia">
+      <button onclick="addImpegno()">Aggiungi</button>
+      <div id="imp_status"></div>
+    </div>
+    <div class="card">
+      <h2>Impegni salvati</h2>
+      <p>Compaiono anche sul display, nella pagina Impegni (max 40).</p>
+      <div id="imp_list">Caricamento...</div>
     </div>
   </div>
 
@@ -314,10 +338,90 @@ static const char *index_html = R"rawliteral(
     xhr.send(formData);
   }
 
+  const MESI = ["gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic"];
+
+  function localIsoDate(d) {
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, '0') + "-" + String(d.getDate()).padStart(2, '0');
+  }
+
+  function fmtImpDate(iso) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+    if (!m) return iso || "-";
+    return Number(m[3]) + " " + MESI[Number(m[2]) - 1] + " " + m[1];
+  }
+
+  // Testi inseriti con textContent: mai interpretati come HTML.
+  function fetchImpegni() {
+    const box = document.getElementById('imp_list');
+    fetch('/api/impegni').then(r => {
+      if (!r.ok) throw new Error();
+      return r.json();
+    }).then(list => {
+      box.innerHTML = "";
+      if (!Array.isArray(list) || list.length === 0) {
+        box.innerText = "Nessun impegno salvato.";
+        return;
+      }
+      const today = localIsoDate(new Date());
+      list.sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+      list.forEach(it => {
+        const row = document.createElement('div');
+        row.className = 'imp-row' + (it.date && it.date < today ? ' past' : '');
+        const d = document.createElement('span');
+        d.className = 'imp-date';
+        d.textContent = fmtImpDate(it.date);
+        const t = document.createElement('span');
+        t.className = 'imp-text';
+        t.textContent = it.text || "";
+        const del = document.createElement('button');
+        del.className = 'del';
+        del.textContent = "Elimina";
+        del.onclick = () => delImpegno(it.id, it.text);
+        row.append(d, t, del);
+        box.appendChild(row);
+      });
+    }).catch(() => { box.innerText = "Errore nel caricamento degli impegni."; });
+  }
+
+  function addImpegno() {
+    const status = document.getElementById('imp_status');
+    const date = document.getElementById('imp_date').value;
+    const textEl = document.getElementById('imp_text');
+    const text = textEl.value.trim();
+    if (!date || !text) {
+      status.innerText = "Inserisci data e testo.";
+      return;
+    }
+    status.innerText = "Salvataggio...";
+    fetch('/api/impegni', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ date: date, text: text })
+    }).then(r => r.text().then(msg => {
+      if (r.ok) {
+        textEl.value = "";
+        status.innerText = "Impegno aggiunto.";
+        fetchImpegni();
+      } else {
+        status.innerText = "Errore: " + msg;
+      }
+    })).catch(() => { status.innerText = "Errore di rete."; });
+  }
+
+  function delImpegno(id, text) {
+    if (!confirm("Eliminare l'impegno \"" + (text || "") + "\"?")) return;
+    fetch('/api/impegni?id=' + encodeURIComponent(id), { method: 'DELETE' })
+      .then(r => { if (r.ok) fetchImpegni(); else alert("Eliminazione non riuscita"); })
+      .catch(() => alert("Errore di rete"));
+  }
+
+  document.getElementById('imp_date').value = localIsoDate(new Date());
+
   initGrid();
   fetchStatus();
   fetchConfig();
   fetchSched();
+  fetchImpegni();
   setInterval(fetchStatus, 5000);
 </script>
 </body></html>
@@ -358,6 +462,68 @@ static bool parse_slot_mask(JsonVariantConst value, uint64_t &out_mask) {
         return true;
     }
     return false;
+}
+
+// ---------------------------------------------------------------------------
+//  Impegni: /impegni.json = array di {"id", "date": "AAAA-MM-GG", "text"}
+// ---------------------------------------------------------------------------
+#define IMPEGNI_FILE        "/impegni.json"
+#define IMPEGNI_TMP         "/impegni.tmp"
+#define IMPEGNI_MAX         40
+#define IMPEGNO_TEXT_MAX    200   // byte UTF-8 (circa 100 caratteri dalla pagina)
+#define IMPEGNI_DOC_SIZE    16384
+#define IMPEGNI_BODY_MAX    1024
+
+// Carica l'elenco; le voci nel vecchio formato (semplici stringhe) diventano
+// oggetti con un id stabile. false se il file esiste ma non e' valido.
+static bool impegni_load(DynamicJsonDocument &doc) {
+    doc.clear();
+    if (LittleFS.exists(IMPEGNI_FILE)) {
+        File f = LittleFS.open(IMPEGNI_FILE, "r");
+        if (!f) return false;
+        DeserializationError err = deserializeJson(doc, f);
+        f.close();
+        if (err || !doc.is<JsonArray>()) return false;
+    } else {
+        doc.to<JsonArray>();
+    }
+    JsonArray arr = doc.as<JsonArray>();
+    for (size_t i = 0; i < arr.size(); i++) {
+        if (!arr[i].is<const char *>()) continue;
+        String text = arr[i].as<const char *>();
+        JsonObject o = arr[i].to<JsonObject>();
+        o["id"] = String("s") + String((unsigned)i);
+        o["date"] = "";
+        o["text"] = text;
+    }
+    return true;
+}
+
+// Scrittura su file temporaneo e poi sostituzione: un'interruzione a meta'
+// non lascia mai un elenco troncato.
+static bool impegni_save(DynamicJsonDocument &doc) {
+    File f = LittleFS.open(IMPEGNI_TMP, "w");
+    if (!f) return false;
+    const size_t written = serializeJson(doc, f);
+    f.close();
+    if (written == 0) {
+        LittleFS.remove(IMPEGNI_TMP);
+        return false;
+    }
+    LittleFS.remove(IMPEGNI_FILE);
+    if (!LittleFS.rename(IMPEGNI_TMP, IMPEGNI_FILE)) return false;
+    ui_impegni_changed();
+    return true;
+}
+
+static bool impegno_date_valid(const char *s) {
+    if (!s || strlen(s) != 10 || s[4] != '-' || s[7] != '-') return false;
+    for (int i = 0; i < 10; i++) {
+        if (i == 4 || i == 7) continue;
+        if (s[i] < '0' || s[i] > '9') return false;
+    }
+    const int y = atoi(s), m = atoi(s + 5), d = atoi(s + 8);
+    return y >= 2020 && y <= 2099 && m >= 1 && m <= 12 && d >= 1 && d <= 31;
 }
 
 static bool is_ota_authorized(AsyncWebServerRequest *request) {
@@ -424,6 +590,113 @@ void setup_web_server() {
         serializeJson(doc, response);
         request->send(200, "application/json", response);
     });
+
+    server.on("/api/impegni", HTTP_GET, [](AsyncWebServerRequest *request) {
+        DynamicJsonDocument doc(IMPEGNI_DOC_SIZE);
+        if (!impegni_load(doc)) {
+            request->send(500, "text/plain", "File impegni non valido");
+            return;
+        }
+        String response;
+        serializeJson(doc, response);
+        request->send(200, "application/json", response);
+    });
+
+    server.on("/api/impegni", HTTP_DELETE, [](AsyncWebServerRequest *request) {
+        if (!request->hasParam("id")) {
+            request->send(400, "text/plain", "id mancante");
+            return;
+        }
+        const String id = request->getParam("id")->value();
+        DynamicJsonDocument doc(IMPEGNI_DOC_SIZE);
+        if (!impegni_load(doc)) {
+            request->send(500, "text/plain", "File impegni non valido");
+            return;
+        }
+        JsonArray arr = doc.as<JsonArray>();
+        for (size_t i = 0; i < arr.size(); i++) {
+            if (id == (arr[i]["id"] | "")) {
+                arr.remove(i);
+                if (impegni_save(doc)) request->send(200, "text/plain", "Eliminato");
+                else request->send(500, "text/plain", "Salvataggio non riuscito");
+                return;
+            }
+        }
+        request->send(404, "text/plain", "Impegno non trovato");
+    });
+
+    // Il corpo arriva a pezzi in onBody (buffer con malloc: la richiesta lo libera
+    // da sola se la connessione cade); onRequest lo elabora a ricezione completata.
+    server.on("/api/impegni", HTTP_POST,
+        [](AsyncWebServerRequest *request) {
+            char *body = reinterpret_cast<char *>(request->_tempObject);
+            if (!body) {
+                request->send(400, "text/plain", "Richiesta vuota o troppo lunga");
+                return;
+            }
+            // const char*: ArduinoJson copia le stringhe nel documento (con char*
+            // punterebbe dentro il buffer, liberato subito dopo).
+            StaticJsonDocument<768> in;
+            DeserializationError err = deserializeJson(in, static_cast<const char *>(body));
+            free(body);
+            request->_tempObject = nullptr;
+            if (err) {
+                request->send(400, "text/plain", "JSON non valido");
+                return;
+            }
+
+            const char *date = in["date"] | "";
+            String text = in["text"] | "";
+            text.replace("\r", " ");
+            text.replace("\n", " ");
+            text.replace("\t", " ");
+            text.trim();
+            if (!impegno_date_valid(date)) {
+                request->send(400, "text/plain", "Data non valida (AAAA-MM-GG)");
+                return;
+            }
+            if (text.length() == 0 || text.length() > IMPEGNO_TEXT_MAX) {
+                request->send(400, "text/plain", "Testo vuoto o troppo lungo");
+                return;
+            }
+
+            DynamicJsonDocument doc(IMPEGNI_DOC_SIZE);
+            if (!impegni_load(doc)) {
+                request->send(500, "text/plain", "File impegni non valido");
+                return;
+            }
+            JsonArray arr = doc.as<JsonArray>();
+            if (arr.size() >= IMPEGNI_MAX) {
+                request->send(400, "text/plain", "Troppi impegni: eliminane qualcuno (max 40)");
+                return;
+            }
+            char id[40];
+            snprintf(id, sizeof(id), "%s_%lu_%05u", date, (unsigned long)time(NULL),
+                     (unsigned)(esp_random() % 100000U));
+            JsonObject o = arr.createNestedObject();
+            o["id"] = id;
+            o["date"] = date;
+            o["text"] = text;
+            if (doc.overflowed()) {
+                request->send(500, "text/plain", "Memoria insufficiente");
+                return;
+            }
+            if (impegni_save(doc)) request->send(200, "text/plain", "Aggiunto");
+            else request->send(500, "text/plain", "Salvataggio non riuscito");
+        },
+        nullptr,
+        [](AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) {
+            if (total == 0 || total > IMPEGNI_BODY_MAX) return;
+            if (index == 0) {
+                if (request->_tempObject) free(request->_tempObject);
+                request->_tempObject = malloc(total + 1);
+            }
+            char *buf = reinterpret_cast<char *>(request->_tempObject);
+            if (!buf || index + len > total) return;
+            memcpy(buf + index, data, len);
+            if (index + len == total) buf[total] = '\0';
+        }
+    );
 
     server.on("/api/ota", HTTP_POST,
         [](AsyncWebServerRequest *request) {

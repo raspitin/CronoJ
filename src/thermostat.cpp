@@ -12,6 +12,7 @@
 #define HEARTBEAT_INTERVAL (60 * 1000)
 #define RELAY_STATUS_CHECK_INTERVAL_MS 5000
 #define RELAY_CMD_MIN_GAP_MS 500
+#define DISCOVERY_RETRY_INTERVAL_MS 5000
 
 // Pin I2C per i SENSORI (Usiamo Wire1 per non confliggere con il Touch su Wire0)
 #define I2C_SDA_PIN 17  
@@ -177,13 +178,21 @@ void Thermostat::checkDiscovery() {
 }
 
 void Thermostat::sendDiscovery() {
+    if (WiFi.status() != WL_CONNECTED) return;
     _discoveryUdp.beginPacket(IPAddress(255,255,255,255), DISCOVERY_PORT);
     _discoveryUdp.print(DISCOVERY_PACKET_CONTENT);
     _discoveryUdp.endPacket();
 }
 
 void Thermostat::checkHeartbeat(bool force) {
-    if (force || millis() - _lastHeartbeat > HEARTBEAT_INTERVAL) {
+    // Il rele' annuncia la sua presenza ogni 2 s; la ricerca attiva serve solo se
+    // tace da piu' di HEARTBEAT_INTERVAL. Limite di frequenza: prima, con rele'
+    // assente, partiva un broadcast a ogni ciclo del programma.
+    const unsigned long now = millis();
+    if (force ||
+        ((now - _lastHeartbeat) > HEARTBEAT_INTERVAL &&
+         (now - _lastDiscoverySentMs) >= DISCOVERY_RETRY_INTERVAL_MS)) {
+        _lastDiscoverySentMs = now;
         sendDiscovery();
     }
     checkDiscovery();

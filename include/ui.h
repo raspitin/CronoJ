@@ -19,8 +19,11 @@ extern lv_obj_t *ui_lbl_press_val; // NUOVO: Pressione
 // --- FUNZIONI DI GESTIONE UI ---
 void ui_init_all();
 void ui_show_splash();
-void ui_splash_config_mode(); // Ora visibile correttamente al Network Manager
-void update_ui(); 
+void ui_splash_show_wifi_setup(uint32_t timeout_s); // Access Point aperto: istruzioni
+void ui_splash_config_mode(); // Portale chiuso senza configurazione
+void ui_splash_show_status(const char *text); // Testo di stato in basso nella splash
+void update_ui();
+void ui_impegni_changed();   // chiamabile da altri task: la pagina Impegni si ricarica
 void ui_show_ota_screen(uint8_t progress_pct);
 void ui_hide_ota_screen();
 

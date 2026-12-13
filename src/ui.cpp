@@ -11,11 +11,13 @@
 #include <cstdio>
 
 #include "thermostat.h"
+#include "mqtt_manager.h"
+#include "ui_theme.h"
+#include <esp32_smartdisplay.h>
 extern Thermostat thermo;
 
 // DICHIARAZIONE IMMAGINI
 LV_IMG_DECLARE(logo_splash);
-LV_IMG_DECLARE(qr_code); 
 LV_IMG_DECLARE(wx_01);
 LV_IMG_DECLARE(wx_02);
 LV_IMG_DECLARE(wx_03);
@@ -112,6 +114,73 @@ static void set_label_text_if_changed(lv_obj_t *label, const char *text) {
     lv_label_set_text(label, text);
 }
 
+// ============================================================================
+//  STILE COMUNE (palette in ui_theme.h)
+// ============================================================================
+
+// Tema scuro di LVGL con font accentato: vale per tutti i widget creati dopo
+// (la splash, gia' creata, non cambia).
+static void ui_theme_init_once() {
+    static bool done = false;
+    if (done) return;
+    lv_display_t *disp = lv_display_get_default();
+    if (!disp) return;
+    lv_theme_t *th = lv_theme_default_init(disp, lv_color_hex(UI_COL_ACCENT),
+                                           lv_color_hex(UI_COL_HEAT), true, &font_it_14);
+    lv_display_set_theme(disp, th);
+    done = true;
+}
+
+static void ui_style_screen(lv_obj_t *scr) {
+    lv_obj_set_style_bg_color(scr, lv_color_hex(UI_COL_BG_TOP), 0);
+    lv_obj_set_style_bg_grad_color(scr, lv_color_hex(UI_COL_BG_BOTTOM), 0);
+    lv_obj_set_style_bg_grad_dir(scr, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_text_color(scr, lv_color_hex(UI_COL_TEXT), 0);
+    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+}
+
+// Intestazione standard delle pagine: titolo 24 px + sottotitolo opzionale.
+static void ui_page_header(lv_obj_t *scr, const char *title, const char *subtitle) {
+    ui_style_screen(scr);
+    lv_obj_t *t = lv_label_create(scr);
+    lv_obj_set_style_text_font(t, &font_it_24, 0);
+    lv_obj_set_style_text_color(t, lv_color_hex(UI_COL_TEXT), 0);
+    lv_label_set_text(t, title);
+    lv_obj_align(t, LV_ALIGN_TOP_LEFT, 20, 14);
+    if (subtitle) {
+        lv_obj_t *s = lv_label_create(scr);
+        lv_obj_set_style_text_font(s, &font_it_16, 0);
+        lv_obj_set_style_text_color(s, lv_color_hex(UI_COL_TEXT_DIM), 0);
+        lv_label_set_text(s, subtitle);
+        lv_obj_align(s, LV_ALIGN_TOP_LEFT, 20, 48);
+    }
+}
+
+static void ui_style_card(lv_obj_t *obj) {
+    lv_obj_set_style_bg_color(obj, lv_color_hex(UI_COL_SURFACE), 0);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(obj, lv_color_hex(UI_COL_BORDER), 0);
+    lv_obj_set_style_border_width(obj, 1, 0);
+    lv_obj_set_style_radius(obj, 12, 0);
+    lv_obj_set_style_shadow_width(obj, 0, 0);
+    lv_obj_set_style_text_color(obj, lv_color_hex(UI_COL_TEXT), 0);
+}
+
+static void ui_style_popup(lv_obj_t *win, uint32_t accent) {
+    ui_style_card(win);
+    lv_obj_set_style_border_color(win, lv_color_hex(accent), 0);
+    lv_obj_set_style_border_width(win, 2, 0);
+    lv_obj_set_style_pad_all(win, 16, 0);
+}
+
+static void ui_style_button(lv_obj_t *btn, uint32_t color) {
+    lv_obj_set_style_bg_color(btn, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(btn, 10, 0);
+    lv_obj_set_style_shadow_width(btn, 0, 0);
+    lv_obj_set_style_text_color(btn, lv_color_hex(UI_COL_TEXT), 0);
+}
+
 static const lv_image_dsc_t* map_weather_icon(const String &iconCode) {
     if (iconCode.length() < 2) return &wx_03;
     const char c0 = iconCode[0];
@@ -147,13 +216,14 @@ static void nav_event_cb(lv_event_t * e) {
 
 void create_home_button(lv_obj_t *parent) {
     lv_obj_t *btn = lv_button_create(parent);
-    lv_obj_set_size(btn, 60, 60);
-    lv_obj_align(btn, LV_ALIGN_BOTTOM_RIGHT, -20, -20);
-    lv_obj_set_style_bg_color(btn, lv_color_hex(0x3498DB), 0);
+    // Sempre in alto a destra, nella riga del titolo della pagina
+    lv_obj_set_size(btn, 56, 56);
+    lv_obj_align(btn, LV_ALIGN_TOP_RIGHT, -20, 10);
+    ui_style_button(btn, UI_COL_ACCENT);
     lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
     lv_obj_t *label = lv_label_create(btn);
     lv_label_set_text(label, LV_SYMBOL_HOME); 
-    lv_obj_set_style_text_font(label, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(label, &font_it_24, 0);
     lv_obj_center(label);
     lv_obj_add_event_cb(btn, nav_event_cb, LV_EVENT_CLICKED, scr_main);
 }
@@ -165,34 +235,34 @@ static void error_popup_close_cb(lv_event_t * e) {
 
 void show_relay_error_popup() {
     lv_obj_t * win = lv_obj_create(lv_scr_act());
-    lv_obj_set_size(win, 450, 280);
+    lv_obj_set_size(win, 450, 300);
     lv_obj_center(win);
-    lv_obj_set_style_bg_color(win, lv_color_hex(0x440000), 0); 
-    lv_obj_set_style_border_color(win, lv_color_hex(0xFF0000), 0);
-    lv_obj_set_style_border_width(win, 3, 0);
+    ui_style_popup(win, UI_COL_DANGER);
+    lv_obj_remove_flag(win, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_pad_row(win, 12, 0);
     lv_obj_set_flex_flow(win, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(win, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
     lv_obj_t * icon = lv_label_create(win);
     lv_label_set_text(icon, LV_SYMBOL_WARNING);
-    lv_obj_set_style_text_font(icon, &lv_font_montserrat_36, 0);
-    lv_obj_set_style_text_color(icon, lv_color_hex(0xFFD700), 0);
+    lv_obj_set_style_text_font(icon, &font_it_36, 0);
+    lv_obj_set_style_text_color(icon, lv_color_hex(UI_COL_DANGER), 0);
 
     lv_obj_t * lbl = lv_label_create(win);
-    lv_label_set_text(lbl, "ERRORE COMUNICAZIONE\n\nRelè non raggiungibile.\nControllare alimentazione\no riavviarlo manualmente.");
+    lv_label_set_text(lbl, "Relè non raggiungibile\n\nControlla che sia alimentato\no riavvialo manualmente.");
     lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_font(lbl, &font_it_20, 0);
     lv_obj_set_style_text_color(lbl, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_width(lbl, 400);
 
     lv_obj_t * btn = lv_button_create(win);
-    lv_obj_set_size(btn, 150, 50);
-    lv_obj_set_style_bg_color(btn, lv_color_hex(0x555555), 0);
+    lv_obj_set_size(btn, 160, 50);
+    ui_style_button(btn, UI_COL_NEUTRAL);
     lv_obj_add_event_cb(btn, error_popup_close_cb, LV_EVENT_CLICKED, win);
-    
+
     lv_obj_t * l_btn = lv_label_create(btn);
-    lv_label_set_text(l_btn, "ESCI");
-    lv_obj_set_style_text_color(l_btn, lv_color_hex(0xFFFFFF), 0);
+    lv_label_set_text(l_btn, "CHIUDI");
+    lv_obj_set_style_text_font(l_btn, &font_it_20, 0);
     lv_obj_center(l_btn);
 }
 
@@ -206,61 +276,193 @@ void get_time_string_from_slot(int slot, char* buf) {
 // ============================================================================
 //  SPLASH SCREEN
 // ============================================================================
+// Splash con due viste sulla stessa schermata:
+//  - avvio: logo + titolo centrati, stato in basso;
+//  - configurazione Wi-Fi (Access Point attivo): istruzioni passo-passo valide
+//    per qualsiasi telefono, QR come alternativa, stato in basso.
+#define SPLASH_CARD_SIZE   200
+#define SPLASH_QR_SIZE     184
+
+static lv_obj_t *splash_boot_view = NULL;
+static lv_obj_t *splash_wifi_view = NULL;
+
+// Escape dei caratteri speciali del formato QR Wi-Fi (\ ; , : ")
+static void append_wifi_qr_escaped(String &out, const char *s) {
+    for (; *s; ++s) {
+        if (*s == '\\' || *s == ';' || *s == ',' || *s == ':' || *s == '"') out += '\\';
+        out += *s;
+    }
+}
+
+static lv_obj_t *create_splash_card(lv_obj_t *parent) {
+    lv_obj_t *card = lv_obj_create(parent);
+    lv_obj_remove_style_all(card);
+    lv_obj_set_size(card, SPLASH_CARD_SIZE, SPLASH_CARD_SIZE);
+    lv_obj_set_style_bg_color(card, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(card, 12, 0);
+    lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+    return card;
+}
+
+// Contenitore trasparente a tutto schermo per una vista della splash
+static lv_obj_t *create_splash_view(lv_obj_t *parent) {
+    lv_obj_t *view = lv_obj_create(parent);
+    lv_obj_remove_style_all(view);
+    lv_obj_set_size(view, lv_pct(100), lv_pct(100));
+    lv_obj_remove_flag(view, LV_OBJ_FLAG_SCROLLABLE);
+    return view;
+}
+
+static lv_obj_t *splash_label(lv_obj_t *parent, const lv_font_t *font, uint32_t color) {
+    lv_obj_t *lbl = lv_label_create(parent);
+    lv_obj_set_style_text_font(lbl, font, 0);
+    lv_obj_set_style_text_color(lbl, lv_color_hex(color), 0);
+    return lbl;
+}
+
+static void build_splash_boot_view(lv_obj_t *view) {
+    // Logo e titolo impilati e centrati nello schermo
+    lv_obj_t *col = lv_obj_create(view);
+    lv_obj_remove_style_all(col);
+    lv_obj_set_size(col, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(col, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(col, 20, 0);
+    lv_obj_align(col, LV_ALIGN_CENTER, 0, -30);
+
+    lv_obj_t *card_logo = create_splash_card(col);
+    lv_obj_t *img_logo = lv_image_create(card_logo);
+    lv_image_set_src(img_logo, &logo_splash);
+    lv_obj_center(img_logo);
+
+    lv_obj_t *lbl_title = splash_label(col, &font_it_24, 0xFFFFFF);
+    lv_label_set_text(lbl_title, "Cronotermostato\nSmart V1.0");
+    lv_obj_set_style_text_align(lbl_title, LV_TEXT_ALIGN_CENTER, 0);
+}
+
+static void build_splash_wifi_view(lv_obj_t *view) {
+    const bool has_ap_password = strlen(WIFI_SETUP_AP_PASSWORD) >= 8;
+
+    lv_obj_t *title = splash_label(view, &font_it_24, 0xFFFFFF);
+    lv_label_set_text(title, "Configurazione Wi-Fi");
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 24);
+
+    // --- Istruzioni (metodo standard, funziona con qualsiasi telefono) ---
+    lv_obj_t *steps = splash_label(view, &font_it_18, 0xFFFFFF);
+    lv_obj_set_width(steps, 480);
+    lv_label_set_long_mode(steps, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_line_space(steps, 6, 0);
+    if (has_ap_password) {
+        lv_label_set_text_fmt(
+            steps,
+            "1. Sul telefono apri Impostazioni > Wi-Fi\n"
+            "2. Collegati alla rete  %s\n"
+            "    password: %s\n"
+            "3. Si apre la pagina di configurazione:\n"
+            "    scegli la tua rete Wi-Fi e salva\n\n"
+            "Se la pagina non si apre da sola,\n"
+            "apri il browser su  http://192.168.4.1",
+            WIFI_SETUP_AP_SSID, WIFI_SETUP_AP_PASSWORD);
+    } else {
+        lv_label_set_text_fmt(
+            steps,
+            "1. Sul telefono apri Impostazioni > Wi-Fi\n"
+            "2. Collegati alla rete  %s\n"
+            "    (rete aperta, nessuna password)\n"
+            "3. Si apre la pagina di configurazione:\n"
+            "    scegli la tua rete Wi-Fi e salva\n\n"
+            "Se la pagina non si apre da sola,\n"
+            "apri il browser su  http://192.168.4.1",
+            WIFI_SETUP_AP_SSID);
+    }
+    lv_obj_align(steps, LV_ALIGN_TOP_LEFT, 40, 90);
+
+    // --- QR come alternativa al passo 2 ---
+    lv_obj_t *card_qr = create_splash_card(view);
+    lv_obj_align(card_qr, LV_ALIGN_TOP_RIGHT, -50, 84);
+
+    // QR generato dalla configurazione: resta sempre coerente con SSID/password reali.
+    String qr_data = "WIFI:S:";
+    append_wifi_qr_escaped(qr_data, WIFI_SETUP_AP_SSID);
+    if (has_ap_password) {
+        qr_data += ";T:WPA;P:";
+        append_wifi_qr_escaped(qr_data, WIFI_SETUP_AP_PASSWORD);
+        qr_data += ";;";
+    } else {
+        qr_data += ";T:nopass;;";
+    }
+    lv_obj_t *qr = lv_qrcode_create(card_qr);
+    lv_qrcode_set_size(qr, SPLASH_QR_SIZE);
+    lv_qrcode_set_dark_color(qr, lv_color_hex(0x000000));
+    lv_qrcode_set_light_color(qr, lv_color_hex(0xFFFFFF));
+    lv_qrcode_set_quiet_zone(qr, true);
+    lv_qrcode_update(qr, qr_data.c_str(), qr_data.length());
+    lv_obj_center(qr);
+
+    lv_obj_t *qr_hint = splash_label(view, &font_it_14, 0xB0BEC5);
+    lv_obj_set_width(qr_hint, 280);
+    lv_obj_set_style_text_align(qr_hint, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(qr_hint,
+        "Oppure, al passo 2, aggiungi la rete\n"
+        "inquadrando questo QR:\n"
+        "Android: Wi-Fi > Aggiungi rete > QR\n"
+        "iPhone: app Fotocamera");
+    lv_obj_align_to(qr_hint, card_qr, LV_ALIGN_OUT_BOTTOM_MID, 0, 14);
+}
+
 void ui_show_splash() {
     if(scr_splash) return;
     scr_splash = lv_obj_create(NULL);
-    lv_obj_set_style_bg_color(scr_splash, lv_color_hex(0x000000), 0); 
+    lv_obj_set_style_bg_color(scr_splash, lv_color_hex(0x000000), 0);
+    lv_obj_remove_flag(scr_splash, LV_OBJ_FLAG_SCROLLABLE);
 
-    lv_obj_t * img_logo = lv_image_create(scr_splash);
-    lv_image_set_src(img_logo, &logo_splash);
-    lv_obj_align(img_logo, LV_ALIGN_LEFT_MID, 100, -40); 
+    splash_boot_view = create_splash_view(scr_splash);
+    build_splash_boot_view(splash_boot_view);
 
-    lv_obj_t * lbl_title = lv_label_create(scr_splash);
-    lv_label_set_text(lbl_title, "Cronotermostato\nSmart V1.0");
-    lv_obj_set_style_text_align(lbl_title, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(lbl_title, &lv_font_montserrat_24, 0); 
-    lv_obj_set_style_text_color(lbl_title, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_align_to(lbl_title, img_logo, LV_ALIGN_OUT_BOTTOM_MID, 0, 20);
+    splash_wifi_view = create_splash_view(scr_splash);
+    build_splash_wifi_view(splash_wifi_view);
+    lv_obj_add_flag(splash_wifi_view, LV_OBJ_FLAG_HIDDEN);
 
-    lv_obj_t * img_qr = lv_image_create(scr_splash);
-    lv_image_set_src(img_qr, &qr_code);
-    lv_image_set_scale(img_qr, 128); 
-    lv_obj_align(img_qr, LV_ALIGN_RIGHT_MID, -100, -90);
-    lv_obj_set_style_border_color(img_qr, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_border_width(img_qr, 4, 0);
-    lv_obj_set_style_radius(img_qr, 8, 0);
-
-    lv_obj_t * lbl_instr = lv_label_create(scr_splash);
-    if (strlen(WIFI_SETUP_AP_PASSWORD) >= 8) {
-        lv_label_set_text_fmt(
-            lbl_instr,
-            "1. Connettiti a: %s\n   Password: %s\n\n2. Vai su http://192.168.4.1",
-            WIFI_SETUP_AP_SSID,
-            WIFI_SETUP_AP_PASSWORD
-        );
-    } else {
-        lv_label_set_text_fmt(
-            lbl_instr,
-            "1. Connettiti a: %s\n   Rete aperta (senza password)\n\n2. Vai su http://192.168.4.1",
-            WIFI_SETUP_AP_SSID
-        );
-    }
-    lv_obj_set_style_text_align(lbl_instr, LV_TEXT_ALIGN_LEFT, 0); 
-    lv_obj_set_style_text_color(lbl_instr, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_align_to(lbl_instr, img_qr, LV_ALIGN_OUT_BOTTOM_MID, 0, 15);
-
-    lbl_splash_status = lv_label_create(scr_splash);
+    // --- Stato in basso, centrato ---
+    lbl_splash_status = splash_label(scr_splash, &font_it_18, 0xE67E22);
     lv_label_set_text(lbl_splash_status, "Avvio...");
-    lv_obj_set_style_text_color(lbl_splash_status, lv_color_hex(0xE67E22), 0);
-    lv_obj_align(lbl_splash_status, LV_ALIGN_BOTTOM_MID, 0, -40);
+    lv_obj_align(lbl_splash_status, LV_ALIGN_BOTTOM_MID, 0, -24);
 
-    lv_screen_load(scr_splash); 
+    lv_screen_load(scr_splash);
 }
 
+// Chiamata quando WiFiManager apre l'Access Point di configurazione.
+// Gira nello stesso task di setup() (autoConnect e' bloccante), quindi non ci
+// sono accessi concorrenti a LVGL: si aggiorna e si ridisegna subito lo schermo,
+// perche' durante il portale lv_timer_handler() non viene chiamato.
+void ui_splash_show_wifi_setup(uint32_t timeout_s) {
+    if (!scr_splash || !splash_wifi_view) return;
+    // ui_init_all() ha gia' reso attiva scr_main: senza questo lv_refr_now()
+    // ridisegnerebbe la home (vuota) invece della splash.
+    if (lv_screen_active() != scr_splash) lv_screen_load(scr_splash);
+    lv_obj_add_flag(splash_boot_view, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(splash_wifi_view, LV_OBJ_FLAG_HIDDEN);
+    if (lbl_splash_status) {
+        lv_label_set_text_fmt(lbl_splash_status,
+            "In attesa di configurazione (max %u min)", (unsigned)((timeout_s + 59) / 60));
+    }
+    lv_refr_now(NULL);
+}
+
+void ui_splash_show_status(const char *text) {
+    if (!lbl_splash_status || !text) return;
+    if (scr_splash && lv_screen_active() != scr_splash) lv_screen_load(scr_splash);
+    lv_label_set_text(lbl_splash_status, text);
+    lv_refr_now(NULL);
+}
+
+// Portale chiuso senza configurazione (timeout): si prosegue senza rete.
 void ui_splash_config_mode() {
     if (lbl_splash_status) {
-        lv_label_set_text(lbl_splash_status, "Modalita' Access Point Attiva");
-        lv_timer_handler(); 
+        if (scr_splash && lv_screen_active() != scr_splash) lv_screen_load(scr_splash);
+        lv_label_set_text(lbl_splash_status, "Configurazione non completata: avvio senza rete");
+        lv_refr_now(NULL);
     }
 }
 
@@ -273,13 +475,13 @@ void ui_show_ota_screen(uint8_t progress_pct) {
 
         lv_obj_t *lbl_title = lv_label_create(scr_ota);
         lv_label_set_text(lbl_title, "Aggiornamento OTA");
-        lv_obj_set_style_text_font(lbl_title, &lv_font_montserrat_36, 0);
+        lv_obj_set_style_text_font(lbl_title, &font_it_36, 0);
         lv_obj_set_style_text_color(lbl_title, lv_color_hex(0xFFFFFF), 0);
         lv_obj_align(lbl_title, LV_ALIGN_CENTER, 0, -40);
 
         lbl_ota_progress = lv_label_create(scr_ota);
         lv_label_set_text(lbl_ota_progress, "In corso... 0%");
-        lv_obj_set_style_text_font(lbl_ota_progress, &lv_font_montserrat_24, 0);
+        lv_obj_set_style_text_font(lbl_ota_progress, &font_it_24, 0);
         lv_obj_set_style_text_color(lbl_ota_progress, lv_color_hex(0xFFD700), 0);
         lv_obj_align(lbl_ota_progress, LV_ALIGN_CENTER, 0, 24);
     }
@@ -348,17 +550,15 @@ void create_boost_popup() {
     lv_obj_set_pos(win, popup_x, popup_y);
     lv_obj_remove_flag(win, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scrollbar_mode(win, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_set_style_bg_color(win, lv_color_hex(0x202020), 0);
-    lv_obj_set_style_border_color(win, lv_color_hex(0xF1C40F), 0);
-    lv_obj_set_style_border_width(win, 2, 0);
+    ui_style_popup(win, UI_COL_HEAT);
     lv_obj_set_flex_flow(win, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(win, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_row(win, 14, 0);
     lv_obj_set_style_pad_all(win, 14, 0);
 
     lv_obj_t * title = lv_label_create(win);
-    lv_label_set_text(title, "Accensione Temporizzata");
-    lv_obj_set_style_text_font(title, &lv_font_montserrat_20, 0);
+    lv_label_set_text(title, "Accensione temporizzata");
+    lv_obj_set_style_text_font(title, &font_it_24, 0);
     lv_obj_set_style_text_color(title, lv_color_hex(0xFFFFFF), 0);
 
     lv_obj_t * cont_sel = lv_obj_create(win);
@@ -372,23 +572,27 @@ void create_boost_popup() {
 
     lv_obj_t * btn_m = lv_button_create(cont_sel);
     lv_obj_set_size(btn_m, 60, 60);
+    ui_style_button(btn_m, UI_COL_SURFACE_HI);
+    lv_obj_set_style_radius(btn_m, LV_RADIUS_CIRCLE, 0);
     lv_obj_add_event_cb(btn_m, boost_minus_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t * lbl_m = lv_label_create(btn_m);
     lv_label_set_text(lbl_m, "-");
-    lv_obj_set_style_text_font(lbl_m, &lv_font_montserrat_36, 0);
+    lv_obj_set_style_text_font(lbl_m, &font_it_36, 0);
     lv_obj_center(lbl_m);
 
     lbl_popup_minutes = lv_label_create(cont_sel);
-    lv_obj_set_style_text_font(lbl_popup_minutes, &lv_font_montserrat_36, 0);
+    lv_obj_set_style_text_font(lbl_popup_minutes, &font_it_36, 0);
     lv_obj_set_style_text_color(lbl_popup_minutes, lv_color_hex(0xFFFFFF), 0);
     lv_label_set_text(lbl_popup_minutes, "30 min");
 
     lv_obj_t * btn_p = lv_button_create(cont_sel);
     lv_obj_set_size(btn_p, 60, 60);
+    ui_style_button(btn_p, UI_COL_SURFACE_HI);
+    lv_obj_set_style_radius(btn_p, LV_RADIUS_CIRCLE, 0);
     lv_obj_add_event_cb(btn_p, boost_plus_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t * lbl_p = lv_label_create(btn_p);
     lv_label_set_text(lbl_p, "+");
-    lv_obj_set_style_text_font(lbl_p, &lv_font_montserrat_36, 0);
+    lv_obj_set_style_text_font(lbl_p, &font_it_36, 0);
     lv_obj_center(lbl_p);
 
     lv_obj_t * cont_act = lv_obj_create(win);
@@ -402,20 +606,20 @@ void create_boost_popup() {
 
     lv_obj_t * btn_ok = lv_button_create(cont_act);
     lv_obj_set_size(btn_ok, 140, 50);
-    lv_obj_set_style_bg_color(btn_ok, lv_color_hex(0xE67E22), 0); 
+    ui_style_button(btn_ok, UI_COL_HEAT);
     lv_obj_add_event_cb(btn_ok, boost_start_cb, LV_EVENT_CLICKED, win);
     lv_obj_t * lbl_ok = lv_label_create(btn_ok);
     lv_label_set_text(lbl_ok, "AVVIA");
-    lv_obj_set_style_text_font(lbl_ok, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_font(lbl_ok, &font_it_20, 0);
     lv_obj_center(lbl_ok);
 
     lv_obj_t * btn_no = lv_button_create(cont_act);
     lv_obj_set_size(btn_no, 140, 50);
-    lv_obj_set_style_bg_color(btn_no, lv_color_hex(0x555555), 0);
+    ui_style_button(btn_no, UI_COL_NEUTRAL);
     lv_obj_add_event_cb(btn_no, boost_cancel_cb, LV_EVENT_CLICKED, win);
     lv_obj_t * lbl_no = lv_label_create(btn_no);
     lv_label_set_text(lbl_no, "ANNULLA");
-    lv_obj_set_style_text_font(lbl_no, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_font(lbl_no, &font_it_20, 0);
     lv_obj_center(lbl_no);
 }
 
@@ -431,11 +635,172 @@ static void btn_boost_click_cb(lv_event_t * e) {
     }
 }
 
+static lv_obj_t *climate_fixed_label(lv_obj_t *parent, const char *text, int x, int y,
+                                     int32_t width, lv_text_align_t align) {
+    lv_obj_t *lbl = lv_label_create(parent);
+    lv_obj_set_style_text_font(lbl, &font_it_20, 0);
+    lv_obj_set_style_text_color(lbl, lv_color_hex(UI_COL_TEXT_DIM), 0);
+    lv_obj_set_style_text_align(lbl, align, 0);
+    lv_obj_set_width(lbl, width);
+    lv_label_set_long_mode(lbl, LV_LABEL_LONG_CLIP);
+    lv_obj_align(lbl, LV_ALIGN_TOP_LEFT, x, y);
+    lv_label_set_text(lbl, text);
+    return lbl;
+}
+
+// --- Barra di stato (in alto a destra nella home) ---
+enum { ST_WIFI = 0, ST_MQTT, ST_RELAY, ST_ALARM, ST_COUNT };
+static lv_obj_t *status_icons[ST_COUNT] = {NULL};
+
+#define COL_ST_OK    0x7BD88F
+#define COL_ST_HEAT  0xFF9F43
+#define COL_ST_OFF   0x5D6D7E
+#define COL_ST_FAULT 0xFF5E57
+
+static void create_status_bar(lv_obj_t *parent) {
+    lv_obj_t *bar = lv_obj_create(parent);
+    lv_obj_remove_style_all(bar);
+    lv_obj_set_size(bar, LV_PCT(100), 32);
+    lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(bar, 10, 0);
+    lv_obj_remove_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
+
+    static const char *symbols[ST_COUNT] = {
+        LV_SYMBOL_WARNING, LV_SYMBOL_WIFI, LV_SYMBOL_LOOP, LV_SYMBOL_POWER
+    };
+    // ordine visivo: allarme, wifi, mqtt, rele'
+    static const int order[ST_COUNT] = {ST_ALARM, ST_WIFI, ST_MQTT, ST_RELAY};
+    for (int k = 0; k < ST_COUNT; k++) {
+        lv_obj_t *ic = lv_label_create(bar);
+        lv_obj_set_style_text_font(ic, &font_it_20, 0);
+        lv_obj_set_style_text_color(ic, lv_color_hex(COL_ST_OFF), 0);
+        lv_label_set_text(ic, symbols[k]);
+        status_icons[order[k]] = ic;
+    }
+    lv_obj_set_style_text_color(status_icons[ST_ALARM], lv_color_hex(COL_ST_FAULT), 0);
+    lv_obj_add_flag(status_icons[ST_ALARM], LV_OBJ_FLAG_HIDDEN);
+}
+
+static void set_status_icon(int idx, uint32_t color, bool visible = true) {
+    static uint32_t last_color[ST_COUNT] = {0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF};
+    static int last_visible[ST_COUNT] = {-1, -1, -1, -1};
+    lv_obj_t *ic = status_icons[idx];
+    if (!ic) return;
+    if (last_color[idx] != color) {
+        lv_obj_set_style_text_color(ic, lv_color_hex(color), 0);
+        last_color[idx] = color;
+    }
+    if (last_visible[idx] != (int)visible) {
+        if (visible) lv_obj_remove_flag(ic, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(ic, LV_OBJ_FLAG_HIDDEN);
+        last_visible[idx] = (int)visible;
+    }
+}
+
+static void update_status_bar() {
+    const bool wifi = WiFi.status() == WL_CONNECTED;
+    set_status_icon(ST_WIFI, wifi ? COL_ST_OK : COL_ST_FAULT);
+    set_status_icon(ST_MQTT, (wifi && mqtt_is_connected()) ? COL_ST_OK : COL_ST_OFF);
+    uint32_t relay_col = COL_ST_FAULT;
+    if (thermo.isRelayOnline()) relay_col = thermo.isHeatingState() ? COL_ST_HEAT : COL_ST_OK;
+    set_status_icon(ST_RELAY, relay_col);
+    const bool alarm = !thermo.isSensorOk() || thermo.isSafetyLockoutActive();
+    set_status_icon(ST_ALARM, COL_ST_FAULT, alarm);
+}
+
+// --- Sfondo della home in base al meteo di oggi (gradiente: nessuna immagine) ---
+static void apply_weather_background(const String &icon) {
+    static String last_icon = "";
+    if (!scr_main || icon == last_icon) return;
+    last_icon = icon;
+
+    // Toni scuri: testo bianco/giallo sempre leggibile.
+    uint32_t top = 0x050505, bottom = 0x001030;          // default (meteo sconosciuto)
+    const bool night = icon.length() >= 3 && icon[2] == 'n';
+    const String code = icon.substring(0, 2);
+    if (night)                                  { top = 0x0A0F2A; bottom = 0x000000; }
+    else if (code == "01")                      { top = 0x0E4C9E; bottom = 0x03162E; }  // sereno
+    else if (code == "02" || code == "03")      { top = 0x2D4A6B; bottom = 0x0A1420; }  // poco nuvoloso
+    else if (code == "04")                      { top = 0x3B4654; bottom = 0x101418; }  // nuvoloso
+    else if (code == "09" || code == "10")      { top = 0x1D3247; bottom = 0x05090E; }  // pioggia
+    else if (code == "11")                      { top = 0x2E2145; bottom = 0x0A0612; }  // temporale
+    else if (code == "13")                      { top = 0x4E6075; bottom = 0x18202A; }  // neve
+    else if (code == "50")                      { top = 0x3E464B; bottom = 0x15191B; }  // nebbia
+
+    lv_obj_set_style_bg_color(scr_main, lv_color_hex(top), 0);
+    lv_obj_set_style_bg_grad_color(scr_main, lv_color_hex(bottom), 0);
+}
+
+// --- Retroilluminazione: abbassata dopo inattivita', primo tocco solo risveglio ---
+static lv_obj_t *wake_layer = NULL;
+static bool display_dimmed = false;
+
+static void wake_layer_cb(lv_event_t *e) {
+    (void)e;
+    smartdisplay_lcd_set_backlight(DISPLAY_BRIGHTNESS_ACTIVE);
+    display_dimmed = false;
+    if (wake_layer) {
+        lv_obj_delete_async(wake_layer);
+        wake_layer = NULL;
+    }
+}
+
+static void update_backlight() {
+    if (display_dimmed) return;
+    if (lv_display_get_inactive_time(NULL) < DISPLAY_DIM_AFTER_MS) return;
+    smartdisplay_lcd_set_backlight(DISPLAY_BRIGHTNESS_DIM);
+    display_dimmed = true;
+    // Livello trasparente sopra tutto: intercetta il tocco di risveglio.
+    wake_layer = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(wake_layer);
+    lv_obj_set_size(wake_layer, LV_PCT(100), LV_PCT(100));
+    lv_obj_add_flag(wake_layer, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(wake_layer, wake_layer_cb, LV_EVENT_PRESSED, NULL);
+}
+
+// --- Prossime accensioni: righe "Oggi" / "Domani" con pillole orarie ---
+#define HEAT_MAX_PILLS 4
+static lv_obj_t *heat_rows[2] = {NULL, NULL};   // contenitori delle pillole
+
+static lv_obj_t *create_heat_row(lv_obj_t *parent, const char *key, int y) {
+    lv_obj_t *key_lbl = lv_label_create(parent);
+    lv_obj_set_style_text_font(key_lbl, &font_it_18, 0);
+    lv_obj_set_style_text_color(key_lbl, lv_color_hex(0xDCEBFF), 0);
+    lv_label_set_text(key_lbl, key);
+    lv_obj_align(key_lbl, LV_ALIGN_TOP_LEFT, 20, y + 2);
+
+    lv_obj_t *pills = lv_obj_create(parent);
+    lv_obj_remove_style_all(pills);
+    lv_obj_set_size(pills, 530, 26);
+    lv_obj_set_flex_flow(pills, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(pills, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(pills, 10, 0);
+    lv_obj_remove_flag(pills, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_align(pills, LV_ALIGN_TOP_LEFT, 100, y);
+    return pills;
+}
+
+// stile: 0 = futura oggi, 1 = in corso, 2 = domani, 3 = testo semplice (nessuna / +N)
+static void add_heat_pill(lv_obj_t *row, const char *text, int style) {
+    static const uint32_t bg[]  = {0x1E3A5F, 0xE67E22, 0x22303F, 0x000000};
+    static const uint32_t fg[]  = {0xFFFFFF, 0xFFFFFF, 0xB0BEC5, 0x8FA3B8};
+    lv_obj_t *pill = lv_label_create(row);
+    lv_obj_set_style_text_font(pill, &font_it_18, 0);
+    lv_obj_set_style_text_color(pill, lv_color_hex(fg[style]), 0);
+    if (style != 3) {
+        lv_obj_set_style_bg_color(pill, lv_color_hex(bg[style]), 0);
+        lv_obj_set_style_bg_opa(pill, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(pill, 12, 0);
+        lv_obj_set_style_pad_hor(pill, 10, 0);
+        lv_obj_set_style_pad_ver(pill, 2, 0);
+    }
+    lv_label_set_text(pill, text);
+}
+
 void build_scr_main() {
-    lv_obj_set_style_bg_color(scr_main, lv_color_hex(0x050505), 0);
-    lv_obj_set_style_bg_grad_color(scr_main, lv_color_hex(0x001030), 0); 
-    lv_obj_set_style_bg_grad_dir(scr_main, LV_GRAD_DIR_VER, 0);
-    
+    ui_style_screen(scr_main);   // poi lo sfondo segue il meteo (apply_weather_background)
+
     // --- COLONNA SINISTRA (DATI) ---
     lv_obj_t *col_left = lv_obj_create(scr_main); 
     lv_obj_set_size(col_left, 650, 480);
@@ -444,47 +809,64 @@ void build_scr_main() {
     lv_obj_align(col_left, LV_ALIGN_LEFT_MID, 0, 0);
     lv_obj_remove_flag(col_left, LV_OBJ_FLAG_SCROLLABLE);
 
-    // RIGA 1: Giorno + data + ora
+    // RIGA 1: "Domenica 13 Dicembre 20:00" (max ~555 px a 36 px)
     ui_lbl_hour = lv_label_create(col_left);
-    lv_obj_set_style_text_font(ui_lbl_hour, &lv_font_montserrat_36, 0);
-    lv_obj_set_style_text_color(ui_lbl_hour, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_font(ui_lbl_hour, &font_it_36, 0);
+    lv_obj_set_style_text_color(ui_lbl_hour, lv_color_hex(UI_COL_TEXT), 0);
     lv_obj_set_width(ui_lbl_hour, 620);
     lv_label_set_long_mode(ui_lbl_hour, LV_LABEL_LONG_CLIP);
-    lv_obj_align(ui_lbl_hour, LV_ALIGN_TOP_LEFT, 20, 16);
-    lv_label_set_text(ui_lbl_hour, "--- --/--- --:--");
+    lv_obj_align(ui_lbl_hour, LV_ALIGN_TOP_LEFT, 20, 14);
+    lv_label_set_text(ui_lbl_hour, "--");
 
-    // RIGA 2: Clima interno compatto
-    ui_lbl_temp_val = lv_label_create(col_left);
-    lv_obj_set_style_text_font(ui_lbl_temp_val, &lv_font_montserrat_24, 0);
-    lv_obj_set_style_text_color(ui_lbl_temp_val, lv_color_hex(0xDCEBFF), 0);
-    lv_obj_set_width(ui_lbl_temp_val, 620);
-    lv_label_set_long_mode(ui_lbl_temp_val, LV_LABEL_LONG_CLIP);
-    lv_obj_align(ui_lbl_temp_val, LV_ALIGN_TOP_LEFT, 20, 68);
-    lv_label_set_text(ui_lbl_temp_val, "Clima Interno: T --.-C H --% P ---- hPa");
+    // RIGA 2: temperatura interna in evidenza (stessa dimensione della data),
+    // poi umidita' e pressione. La temperatura ha l'unita' nello stesso testo:
+    // a destra c'e' spazio libero, quindi nulla si sposta al cambio di cifre.
+    // Umidita' e pressione: numeri in riquadri fissi allineati a destra.
+    {
+        lv_obj_t *ic = lv_label_create(col_left);
+        lv_obj_set_style_text_font(ic, &font_it_24, 0);
+        lv_obj_set_style_text_color(ic, lv_color_hex(UI_COL_TEXT_DIM), 0);
+        lv_label_set_text(ic, LV_SYMBOL_HOME);
+        lv_obj_align(ic, LV_ALIGN_TOP_LEFT, 20, 70);
 
-    // RIGA 3: Accensioni oggi
+        ui_lbl_temp_val = lv_label_create(col_left);
+        lv_obj_set_style_text_font(ui_lbl_temp_val, &font_it_36, 0);
+        lv_obj_set_style_text_color(ui_lbl_temp_val, lv_color_hex(0xFFD27A), 0);
+        lv_label_set_text(ui_lbl_temp_val, "--.-\xC2\xB0" "C");
+        lv_obj_align(ui_lbl_temp_val, LV_ALIGN_TOP_LEFT, 58, 62);
+
+        const int y = 77;   // stessa linea di base del testo a 36 px
+        climate_fixed_label(col_left, "Umidità", 230, y, LV_SIZE_CONTENT, LV_TEXT_ALIGN_LEFT);
+        ui_lbl_hum_val = climate_fixed_label(col_left, "--", 318, y, 40, LV_TEXT_ALIGN_RIGHT);
+        climate_fixed_label(col_left, "%", 362, y, LV_SIZE_CONTENT, LV_TEXT_ALIGN_LEFT);
+        climate_fixed_label(col_left, "Pressione", 400, y, LV_SIZE_CONTENT, LV_TEXT_ALIGN_LEFT);
+        ui_lbl_press_val = climate_fixed_label(col_left, "----", 504, y, 48, LV_TEXT_ALIGN_RIGHT);
+        climate_fixed_label(col_left, "hPa", 556, y, LV_SIZE_CONTENT, LV_TEXT_ALIGN_LEFT);
+        lv_obj_set_style_text_color(ui_lbl_hum_val, lv_color_hex(UI_COL_TEXT), 0);
+        lv_obj_set_style_text_color(ui_lbl_press_val, lv_color_hex(UI_COL_TEXT), 0);
+    }
+
+    // RIGA 3: Prossime accensioni (oggi e domani), una "pillola" per intervallo
     lbl_date = lv_label_create(col_left);
-    lv_obj_set_style_text_font(lbl_date, &lv_font_montserrat_20, 0);
-    lv_obj_set_style_text_color(lbl_date, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_font(lbl_date, &font_it_16, 0);
+    lv_obj_set_style_text_color(lbl_date, lv_color_hex(UI_COL_TEXT_DIM), 0);
     lv_obj_set_width(lbl_date, 620);
-    lv_obj_set_height(lbl_date, 52);
-    lv_obj_set_style_text_line_space(lbl_date, 2, 0);
-    lv_label_set_long_mode(lbl_date, LV_LABEL_LONG_WRAP);
-    lv_obj_align(lbl_date, LV_ALIGN_TOP_LEFT, 20, 106);
-    lv_label_set_text(lbl_date, "Accensioni per oggi: nessuna");
+    lv_label_set_long_mode(lbl_date, LV_LABEL_LONG_CLIP);
+    lv_obj_align(lbl_date, LV_ALIGN_TOP_LEFT, 20, 114);
+    lv_label_set_text(lbl_date, "Prossime accensioni");
+    heat_rows[0] = create_heat_row(col_left, "Oggi", 138);
+    heat_rows[1] = create_heat_row(col_left, "Domani", 168);
 
     // Non usati nel nuovo layout home (mantenuti per compatibilita')
     ui_lbl_min = NULL;
     ui_lbl_dots = NULL;
-    ui_lbl_hum_val = NULL;
-    ui_lbl_press_val = NULL;
 
     // Sezione Meteo
     lv_obj_t *cont_weather_section = lv_obj_create(col_left); 
     lv_obj_set_size(cont_weather_section, 620, 150);
     lv_obj_set_style_bg_opa(cont_weather_section, 0, 0); 
     lv_obj_set_style_border_width(cont_weather_section, 0, 0);
-    lv_obj_align(cont_weather_section, LV_ALIGN_TOP_LEFT, 20, 152);
+    lv_obj_align(cont_weather_section, LV_ALIGN_TOP_LEFT, 20, 202);
     lv_obj_set_flex_flow(cont_weather_section, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(cont_weather_section, 10, 0); 
     lv_obj_remove_flag(cont_weather_section, LV_OBJ_FLAG_SCROLLABLE);
@@ -500,17 +882,21 @@ void build_scr_main() {
     lv_obj_remove_flag(row_today, LV_OBJ_FLAG_SCROLLABLE);
     
     lv_obj_t *lbl_today = lv_label_create(row_today);
-    lv_obj_set_style_text_font(lbl_today, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_font(lbl_today, &font_it_20, 0);
     lv_obj_set_style_text_color(lbl_today, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_width(lbl_today, 90);
     lv_label_set_text(lbl_today, "Oggi:");
 
     img_weather_today = lv_image_create(row_today);
     lv_image_set_src(img_weather_today, &wx_03);
+    // Icona di oggi in evidenza: 32 px -> 48 px
+    lv_image_set_scale(img_weather_today, 384);
+    lv_obj_set_size(img_weather_today, 48, 48);
+    lv_image_set_inner_align(img_weather_today, LV_IMAGE_ALIGN_CENTER);
 
     lbl_weather_today_val = lv_label_create(row_today);
-    lv_obj_set_style_text_font(lbl_weather_today_val, &lv_font_montserrat_20, 0);
-    lv_obj_set_style_text_color(lbl_weather_today_val, lv_color_hex(0xFFD700), 0);
+    lv_obj_set_style_text_font(lbl_weather_today_val, &font_it_20, 0);
+    lv_obj_set_style_text_color(lbl_weather_today_val, lv_color_hex(UI_COL_TEXT_SOFT), 0);
     lv_obj_set_width(lbl_weather_today_val, 480);
     lv_label_set_long_mode(lbl_weather_today_val, LV_LABEL_LONG_CLIP);
     lv_label_set_text(lbl_weather_today_val, "--°C");
@@ -526,7 +912,7 @@ void build_scr_main() {
     lv_obj_remove_flag(row_tmrw, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *lbl_tmrw = lv_label_create(row_tmrw);
-    lv_obj_set_style_text_font(lbl_tmrw, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_font(lbl_tmrw, &font_it_20, 0);
     lv_obj_set_style_text_color(lbl_tmrw, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_width(lbl_tmrw, 90); 
     lv_label_set_text(lbl_tmrw, "Domani:");
@@ -535,8 +921,8 @@ void build_scr_main() {
     lv_image_set_src(img_weather_tmrw, &wx_03);
 
     lbl_weather_tmrw_val = lv_label_create(row_tmrw);
-    lv_obj_set_style_text_font(lbl_weather_tmrw_val, &lv_font_montserrat_20, 0);
-    lv_obj_set_style_text_color(lbl_weather_tmrw_val, lv_color_hex(0xAAAAAA), 0);
+    lv_obj_set_style_text_font(lbl_weather_tmrw_val, &font_it_20, 0);
+    lv_obj_set_style_text_color(lbl_weather_tmrw_val, lv_color_hex(UI_COL_TEXT_DIM), 0);
     lv_obj_set_width(lbl_weather_tmrw_val, 480);
     lv_label_set_long_mode(lbl_weather_tmrw_val, LV_LABEL_LONG_CLIP);
     lv_label_set_text(lbl_weather_tmrw_val, "--°C");
@@ -553,10 +939,12 @@ void build_scr_main() {
     lv_obj_set_size(btn_boost, 250, 70);
     lv_obj_center(btn_boost);
     lv_obj_add_event_cb(btn_boost, btn_boost_click_cb, LV_EVENT_CLICKED, NULL); 
-    lv_obj_set_style_bg_color(btn_boost, lv_color_hex(0x3498DB), 0); 
+    lv_obj_set_style_bg_color(btn_boost, lv_color_hex(UI_COL_ACCENT), 0);
+    lv_obj_set_style_radius(btn_boost, 14, 0);
+    lv_obj_set_style_shadow_width(btn_boost, 0, 0);
     
     lbl_boost_status = lv_label_create(btn_boost);
-    lv_obj_set_style_text_font(lbl_boost_status, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(lbl_boost_status, &font_it_24, 0);
     lv_obj_set_width(lbl_boost_status, 230);
     lv_obj_set_style_text_align(lbl_boost_status, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(lbl_boost_status, LV_LABEL_LONG_WRAP);
@@ -565,26 +953,45 @@ void build_scr_main() {
 
     // COLONNA DESTRA (MENU)
     lv_obj_t *col_right = lv_obj_create(scr_main); lv_obj_set_size(col_right, 150, 480);
-    lv_obj_set_style_bg_color(col_right, lv_color_hex(0x151515), 0);
+    // Semitrasparente: lascia intravedere lo sfondo meteo
+    lv_obj_set_style_bg_color(col_right, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(col_right, LV_OPA_40, 0);
+    lv_obj_set_style_border_width(col_right, 0, 0);
+    lv_obj_set_style_radius(col_right, 0, 0);
+    lv_obj_set_style_pad_hor(col_right, 4, 0);
+    lv_obj_set_style_pad_ver(col_right, 16, 0);
     lv_obj_align(col_right, LV_ALIGN_RIGHT_MID, 0, 0);
+    lv_obj_remove_flag(col_right, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_flex_flow(col_right, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(col_right, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(col_right, 30, 0);
+    lv_obj_set_flex_align(col_right, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
+    // In alto: icone di stato (Wi-Fi, MQTT, rele', allarme)
+    create_status_bar(col_right);
+
+    // Pulsanti menu: riquadro scuro uniforme, colore solo sull'icona
     auto create_menu_btn = [&](const char* text, const char* symbol, lv_event_cb_t cb, lv_obj_t* user_data, uint32_t color) {
         lv_obj_t *btn = lv_button_create(col_right);
-        lv_obj_set_size(btn, 120, 100);
-        lv_obj_set_style_bg_color(btn, lv_color_hex(color), 0);
+        lv_obj_set_size(btn, 124, 104);
+        ui_style_button(btn, UI_COL_SURFACE);
+        lv_obj_set_style_border_color(btn, lv_color_hex(UI_COL_BORDER), 0);
+        lv_obj_set_style_border_width(btn, 1, 0);
+        lv_obj_set_style_radius(btn, 14, 0);
+        lv_obj_set_style_pad_row(btn, 8, 0);
         lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, user_data);
         lv_obj_set_flex_flow(btn, LV_FLEX_FLOW_COLUMN);
         lv_obj_set_flex_align(btn, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_t *lbl_sym = lv_label_create(btn); lv_label_set_text(lbl_sym, symbol); lv_obj_set_style_text_font(lbl_sym, &lv_font_montserrat_24, 0);
-        lv_obj_t *lbl_txt = lv_label_create(btn); lv_label_set_text(lbl_txt, text);
+        lv_obj_t *lbl_sym = lv_label_create(btn);
+        lv_label_set_text(lbl_sym, symbol);
+        lv_obj_set_style_text_font(lbl_sym, &font_it_36, 0);
+        lv_obj_set_style_text_color(lbl_sym, lv_color_hex(color), 0);
+        lv_obj_t *lbl_txt = lv_label_create(btn);
+        lv_label_set_text(lbl_txt, text);
+        lv_obj_set_style_text_font(lbl_txt, &font_it_14, 0);
     };
 
-    create_menu_btn("PROGRAM", LV_SYMBOL_LIST, nav_event_cb, scr_program, 0xE67E22);
-    create_menu_btn("SETUP", LV_SYMBOL_SETTINGS, nav_event_cb, scr_setup, 0x7F8C8D);
-    create_menu_btn("IMPEGNI", LV_SYMBOL_LIST, nav_event_cb, scr_impegni, 0x27AE60);
+    create_menu_btn("PROGRAMMA", LV_SYMBOL_LIST, nav_event_cb, scr_program, UI_COL_HEAT);
+    create_menu_btn("IMPEGNI", LV_SYMBOL_BELL, nav_event_cb, scr_impegni, UI_COL_OK);
+    create_menu_btn("SETUP", LV_SYMBOL_SETTINGS, nav_event_cb, scr_setup, UI_COL_TEXT_DIM);
     
     update_main_info_label(true);
 }
@@ -593,21 +1000,112 @@ void build_scr_main() {
 //  ALTRE SCHERMATE (Program, Setup, Impegni)
 // ============================================================================
 
+static void impegni_message(const char *text) {
+    lv_obj_t *lbl = lv_label_create(list_impegni);
+    lv_label_set_text(lbl, text);
+    lv_obj_set_style_text_color(lbl, lv_color_hex(UI_COL_TEXT_DIM), 0);
+    lv_obj_set_style_pad_all(lbl, 12, 0);
+}
+
+// "2026-02-19" -> "19 feb 2026"; altri formati restano come sono.
+static void format_impegno_date(const char *iso, char *out, size_t out_len) {
+    static const char *mesi[] = {"gen", "feb", "mar", "apr", "mag", "giu",
+                                 "lug", "ago", "set", "ott", "nov", "dic"};
+    int y = 0, m = 0, d = 0;
+    if (iso && sscanf(iso, "%4d-%2d-%2d", &y, &m, &d) == 3 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+        snprintf(out, out_len, "%d %s %d", d, mesi[m - 1], y);
+    } else {
+        snprintf(out, out_len, "%s", iso ? iso : "");
+    }
+}
+
+// Impegni da /impegni.json. Formati accettati: array di oggetti
+// {"id", "date": "AAAA-MM-GG", "text"} oppure array di semplici stringhe.
+// Ordinati per data; quelli gia' passati in grigio. Testo a capo, senza scorrimento.
 void load_impegni_to_ui() {
     lv_obj_clean(list_impegni);
     if (!LittleFS.exists("/impegni.json")) {
-        lv_obj_t * lbl = lv_label_create(list_impegni); lv_label_set_text(lbl, "Nessun impegno salvato.");
+        impegni_message("Nessun impegno salvato.");
         return;
     }
     File file = LittleFS.open("/impegni.json", "r");
-    if (!file) return;
-    DynamicJsonDocument doc(8192); DeserializationError error = deserializeJson(doc, file); file.close();
-    if (error) { lv_obj_t * lbl = lv_label_create(list_impegni); lv_label_set_text(lbl, "Errore dati."); return; }
-    
-    JsonArray arr = doc.as<JsonArray>();
-    for (JsonVariant v : arr) {
-        String imp = v.as<String>();
-        lv_obj_t * btn = lv_list_add_btn(list_impegni, LV_SYMBOL_BULLET, imp.c_str());
+    if (!file) {
+        impegni_message("Impossibile leggere gli impegni.");
+        return;
+    }
+    DynamicJsonDocument doc(16384);
+    DeserializationError error = deserializeJson(doc, file);
+    file.close();
+    if (error || !doc.is<JsonArray>()) {
+        impegni_message("Elenco impegni non valido.");
+        return;
+    }
+
+    struct Item { const char *date; const char *text; };
+    const int MAX_ITEMS = 40;
+    static Item items[MAX_ITEMS];
+    int count = 0;
+    for (JsonVariant v : doc.as<JsonArray>()) {
+        if (count >= MAX_ITEMS) break;
+        if (v.is<JsonObject>()) {
+            items[count].date = v["date"] | "";
+            items[count].text = v["text"] | "";
+        } else if (v.is<const char *>()) {
+            items[count].date = "";
+            items[count].text = v.as<const char *>();
+        } else {
+            continue;
+        }
+        count++;
+    }
+    if (count == 0) {
+        impegni_message("Nessun impegno salvato.");
+        return;
+    }
+
+    // Ordine per data crescente (le date ISO si confrontano come stringhe)
+    for (int i = 1; i < count; i++) {
+        Item k = items[i];
+        int j = i - 1;
+        while (j >= 0 && strcmp(items[j].date, k.date) > 0) { items[j + 1] = items[j]; j--; }
+        items[j + 1] = k;
+    }
+
+    char today[11] = "";
+    const time_t now = time(NULL);
+    struct tm tmv;
+    if (now >= 1704067200 && localtime_r(&now, &tmv)) strftime(today, sizeof(today), "%Y-%m-%d", &tmv);
+
+    for (int i = 0; i < count; i++) {
+        const bool past = today[0] && items[i].date[0] && strcmp(items[i].date, today) < 0;
+
+        lv_obj_t *row = lv_obj_create(list_impegni);
+        lv_obj_remove_style_all(row);
+        lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_set_style_pad_ver(row, 10, 0);
+        lv_obj_set_style_pad_hor(row, 8, 0);
+        lv_obj_set_style_pad_column(row, 16, 0);
+        lv_obj_set_style_border_side(row, LV_BORDER_SIDE_BOTTOM, 0);
+        lv_obj_set_style_border_width(row, 1, 0);
+        lv_obj_set_style_border_color(row, lv_color_hex(UI_COL_BORDER), 0);
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+
+        char date_txt[24];
+        format_impegno_date(items[i].date, date_txt, sizeof(date_txt));
+        lv_obj_t *d = lv_label_create(row);
+        lv_obj_set_width(d, 140);
+        lv_obj_set_style_text_font(d, &font_it_18, 0);
+        lv_obj_set_style_text_color(d, lv_color_hex(past ? UI_COL_TEXT_DIM : UI_COL_HEAT), 0);
+        lv_label_set_text(d, date_txt[0] ? date_txt : "-");
+
+        lv_obj_t *t = lv_label_create(row);
+        lv_obj_set_flex_grow(t, 1);
+        lv_label_set_long_mode(t, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_font(t, &font_it_20, 0);
+        lv_obj_set_style_text_color(t, lv_color_hex(past ? UI_COL_TEXT_DIM : UI_COL_TEXT), 0);
+        lv_label_set_text(t, items[i].text);
     }
 }
 
@@ -674,7 +1172,7 @@ static void timeline_draw_event_cb(lv_event_t * e) {
     lv_draw_label_dsc_t dsc_hour;
     lv_draw_label_dsc_init(&dsc_hour);
     dsc_hour.color = lv_color_hex(0xBEBEBE);
-    dsc_hour.font = &lv_font_montserrat_14;
+    dsc_hour.font = &font_it_14;
     dsc_hour.align = LV_TEXT_ALIGN_CENTER;
 
     for (int slot = 0; slot <= 48; slot += 6) { // ogni 3 ore
@@ -849,7 +1347,7 @@ void create_copy_popup(int uiDayIndex) {
     int configDayIndex = uiDayIndex;
     source_day_for_copy = configDayIndex;
     lv_obj_t * win = lv_obj_create(lv_scr_act()); lv_obj_set_size(win, 500, 350); lv_obj_center(win);
-    lv_obj_set_style_bg_color(win, lv_color_hex(0x202020), 0);
+    ui_style_popup(win, UI_COL_ACCENT);
     lv_obj_set_flex_flow(win, LV_FLEX_FLOW_COLUMN);
     
     lv_obj_t * title = lv_label_create(win); lv_label_set_text(title, "Copia su altri giorni:");
@@ -886,8 +1384,8 @@ static void build_interval_time_options_once() {
 
 static void interval_mode_refresh_btns() {
     if (!interval_mode_on_btn || !interval_mode_off_btn) return;
-    lv_obj_set_style_bg_color(interval_mode_on_btn, lv_color_hex(interval_mode_set_on ? 0x27AE60 : 0x555555), 0);
-    lv_obj_set_style_bg_color(interval_mode_off_btn, lv_color_hex(interval_mode_set_on ? 0x555555 : 0xC0392B), 0);
+    lv_obj_set_style_bg_color(interval_mode_on_btn, lv_color_hex(interval_mode_set_on ? UI_COL_OK : UI_COL_NEUTRAL), 0);
+    lv_obj_set_style_bg_color(interval_mode_off_btn, lv_color_hex(interval_mode_set_on ? UI_COL_NEUTRAL : UI_COL_DANGER), 0);
 }
 
 static void interval_mode_on_cb(lv_event_t * e) {
@@ -965,9 +1463,7 @@ void create_interval_editor_popup(int ui_idx) {
     lv_obj_center(interval_editor_win);
     lv_obj_remove_flag(interval_editor_win, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scrollbar_mode(interval_editor_win, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_set_style_bg_color(interval_editor_win, lv_color_hex(0x1F1F1F), 0);
-    lv_obj_set_style_border_color(interval_editor_win, lv_color_hex(0x3498DB), 0);
-    lv_obj_set_style_border_width(interval_editor_win, 2, 0);
+    ui_style_popup(interval_editor_win, UI_COL_ACCENT);
     lv_obj_set_style_pad_all(interval_editor_win, 12, 0);
     lv_obj_set_flex_flow(interval_editor_win, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(interval_editor_win, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -975,12 +1471,12 @@ void create_interval_editor_popup(int ui_idx) {
 
     lv_obj_t *title = lv_label_create(interval_editor_win);
     lv_label_set_text(title, "Editor Intervalli");
-    lv_obj_set_style_text_font(title, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(title, &font_it_24, 0);
     lv_obj_set_style_text_color(title, lv_color_hex(0xFFFFFF), 0);
 
     lv_obj_t *hint = lv_label_create(interval_editor_win);
     lv_label_set_text(hint, "Seleziona DA/A e scegli ON o OFF");
-    lv_obj_set_style_text_color(hint, lv_color_hex(0xBEBEBE), 0);
+    lv_obj_set_style_text_color(hint, lv_color_hex(UI_COL_TEXT_DIM), 0);
 
     lv_obj_t *row = lv_obj_create(interval_editor_win);
     lv_obj_set_size(row, 520, 190);
@@ -1053,13 +1549,13 @@ void create_interval_editor_popup(int ui_idx) {
 
     lv_obj_t *btn_apply = lv_button_create(actions);
     lv_obj_set_size(btn_apply, 180, 48);
-    lv_obj_set_style_bg_color(btn_apply, lv_color_hex(0x2980B9), 0);
+    ui_style_button(btn_apply, UI_COL_ACCENT);
     lv_obj_add_event_cb(btn_apply, interval_editor_apply_cb, LV_EVENT_CLICKED, (void *)(intptr_t)ui_idx);
     lv_label_set_text(lv_label_create(btn_apply), "APPLICA");
 
     lv_obj_t *btn_close = lv_button_create(actions);
     lv_obj_set_size(btn_close, 180, 48);
-    lv_obj_set_style_bg_color(btn_close, lv_color_hex(0x555555), 0);
+    ui_style_button(btn_close, UI_COL_NEUTRAL);
     lv_obj_add_event_cb(btn_close, interval_editor_close_cb, LV_EVENT_CLICKED, NULL);
     lv_label_set_text(lv_label_create(btn_close), "CHIUDI");
 
@@ -1236,16 +1732,16 @@ static void build_program_wizard_content(lv_obj_t *parent) {
     for (int i = 0; i < 4; i++) {
         lv_obj_t *btn = lv_button_create(preset_row);
         lv_obj_set_size(btn, 120, 32);
-        lv_obj_set_style_bg_color(btn, lv_color_hex(0x2F4254), 0);
-        lv_obj_set_style_text_font(btn, &lv_font_montserrat_14, 0);
+        ui_style_button(btn, UI_COL_SURFACE_HI);
+        lv_obj_set_style_text_font(btn, &font_it_14, 0);
         lv_obj_add_event_cb(btn, wizard_day_preset_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         lv_label_set_text(lv_label_create(btn), preset_labels[i]);
     }
 
     lv_obj_t *btn_apply = lv_button_create(preset_row);
     lv_obj_set_size(btn_apply, 190, 32);
-    lv_obj_set_style_bg_color(btn_apply, lv_color_hex(0x1F8A4C), 0);
-    lv_obj_set_style_text_font(btn_apply, &lv_font_montserrat_14, 0);
+    ui_style_button(btn_apply, UI_COL_OK);
+    lv_obj_set_style_text_font(btn_apply, &font_it_14, 0);
     lv_obj_add_event_cb(btn_apply, wizard_apply_cb, LV_EVENT_CLICKED, NULL);
     lv_label_set_text(lv_label_create(btn_apply), "APPLICA AI GIORNI");
 
@@ -1263,8 +1759,8 @@ static void build_program_wizard_content(lv_obj_t *parent) {
     for (int i = 0; i < 7; i++) {
         lv_obj_t *cb = lv_checkbox_create(days_row);
         lv_checkbox_set_text(cb, days_short[i]);
-        lv_obj_set_style_text_font(cb, &lv_font_montserrat_14, 0);
-        lv_obj_set_style_text_color(cb, lv_color_hex(0xE3EDF7), 0);
+        lv_obj_set_style_text_font(cb, &font_it_14, 0);
+        lv_obj_set_style_text_color(cb, lv_color_hex(UI_COL_TEXT_SOFT), 0);
         wizard_day_checks[i] = cb;
     }
     wizard_set_days_mask(0x1F);
@@ -1294,14 +1790,14 @@ static void build_program_wizard_content(lv_obj_t *parent) {
         lv_obj_t *card = lv_obj_create(ranges);
         lv_obj_set_size(card, card_w, card_h);
         lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_style_bg_color(card, lv_color_hex(0x1D2A36), 0);
-        lv_obj_set_style_border_color(card, lv_color_hex(0x41596F), 0);
+        ui_style_card(card);
+        lv_obj_set_style_bg_color(card, lv_color_hex(UI_COL_SURFACE_HI), 0);
         lv_obj_set_style_pad_all(card, 0, 0);
         lv_obj_set_style_base_dir(card, LV_BASE_DIR_LTR, 0);
 
         lv_obj_t *r1 = lv_roller_create(card);
         lv_roller_set_options(r1, interval_time_options, LV_ROLLER_MODE_NORMAL);
-        lv_obj_set_style_text_font(r1, &lv_font_montserrat_24, 0);
+        lv_obj_set_style_text_font(r1, &font_it_24, 0);
         lv_obj_set_size(r1, roller_w, roller_h);
         lv_roller_set_visible_row_count(r1, 5);
         lv_obj_set_pos(r1, rollers_x, roller_y);
@@ -1314,7 +1810,7 @@ static void build_program_wizard_content(lv_obj_t *parent) {
 
         lv_obj_t *r2 = lv_roller_create(card);
         lv_roller_set_options(r2, interval_time_options, LV_ROLLER_MODE_NORMAL);
-        lv_obj_set_style_text_font(r2, &lv_font_montserrat_24, 0);
+        lv_obj_set_style_text_font(r2, &font_it_24, 0);
         lv_obj_set_size(r2, roller_w, roller_h);
         lv_roller_set_visible_row_count(r2, 5);
         lv_obj_set_pos(r2, rollers_x + roller_w + roller_gap, roller_y);
@@ -1327,12 +1823,12 @@ static void build_program_wizard_content(lv_obj_t *parent) {
 
         lv_obj_t *lbl_dash = lv_label_create(card);
         lv_label_set_text(lbl_dash, "-");
-        lv_obj_set_style_text_font(lbl_dash, &lv_font_montserrat_18, 0);
+        lv_obj_set_style_text_font(lbl_dash, &font_it_18, 0);
         lv_obj_align(lbl_dash, LV_ALIGN_CENTER, 0, 0);
 
         lv_obj_t *cb = lv_checkbox_create(card);
         lv_checkbox_set_text(cb, i == 0 ? "F1" : "F2");
-        lv_obj_set_style_text_font(cb, &lv_font_montserrat_20, 0);
+        lv_obj_set_style_text_font(cb, &font_it_20, 0);
         lv_obj_align(cb, LV_ALIGN_BOTTOM_MID, 0, -6);
         lv_obj_add_state(cb, LV_STATE_CHECKED);
         wizard_slot_enable[i] = cb;
@@ -1340,10 +1836,6 @@ static void build_program_wizard_content(lv_obj_t *parent) {
 }
 
 void build_scr_program() {
-    lv_obj_set_style_bg_color(scr_program, lv_color_hex(0x0D141C), 0);
-    lv_obj_set_style_bg_grad_color(scr_program, lv_color_hex(0x162433), 0);
-    lv_obj_set_style_bg_grad_dir(scr_program, LV_GRAD_DIR_VER, 0);
-
     tv_days = NULL;
     for (int i = 0; i < 7; i++) {
         timelines[i] = NULL;
@@ -1351,36 +1843,29 @@ void build_scr_program() {
         lbl_drag_info[i] = NULL;
     }
 
-    lv_obj_t *title = lv_label_create(scr_program);
-    lv_label_set_text(title, "Programmazione - Wizard");
-    lv_obj_set_style_text_font(title, &lv_font_montserrat_24, 0);
-    lv_obj_set_style_text_color(title, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 20, 14);
-
-    lv_obj_t *hint = lv_label_create(scr_program);
-    lv_label_set_text(hint, "Seleziona giorni e fasce ON/OFF, poi applica ai giorni scelti");
-    lv_obj_set_style_text_font(hint, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(hint, lv_color_hex(0xB7C3CF), 0);
-    lv_obj_align(hint, LV_ALIGN_TOP_LEFT, 20, 48);
+    ui_page_header(scr_program, "Programma settimanale",
+                   "Scegli i giorni e le fasce di accensione, poi applica");
 
     lv_obj_t *content = lv_obj_create(scr_program);
     lv_obj_set_size(content, 760, 370);
     lv_obj_align(content, LV_ALIGN_TOP_LEFT, 20, 78);
     lv_obj_remove_flag(content, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_opa(content, LV_OPA_20, 0);
-    lv_obj_set_style_border_color(content, lv_color_hex(0x314355), 0);
+    ui_style_card(content);
+    lv_obj_set_style_bg_opa(content, LV_OPA_60, 0);
     lv_obj_set_style_base_dir(content, LV_BASE_DIR_LTR, 0);
     build_program_wizard_content(content);
     create_home_button(scr_program);
 }
 
 void build_scr_impegni() {
-    lv_obj_set_style_bg_color(scr_impegni, lv_color_hex(0x051005), 0); 
-    lv_obj_t *title = lv_label_create(scr_impegni); lv_label_set_text(title, "Impegni");
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 40);
+    ui_page_header(scr_impegni, "Impegni", "Promemoria salvati sul termostato");
     list_impegni = lv_list_create(scr_impegni);
-    lv_obj_set_size(list_impegni, 700, 350);
-    lv_obj_align(list_impegni, LV_ALIGN_CENTER, 0, 20);
+    lv_obj_set_size(list_impegni, 760, 370);
+    lv_obj_align(list_impegni, LV_ALIGN_TOP_LEFT, 20, 78);
+    ui_style_card(list_impegni);
+    lv_obj_set_style_bg_opa(list_impegni, LV_OPA_60, 0);
+    lv_obj_set_style_pad_all(list_impegni, 8, 0);
+    lv_obj_set_style_text_font(list_impegni, &font_it_20, 0);
     create_home_button(scr_impegni);
 }
 
@@ -1390,103 +1875,153 @@ static void btn_reset_event_cb(lv_event_t * e) {
 }
 
 void build_scr_setup() {
-    lv_obj_set_style_bg_color(scr_setup, lv_color_hex(0x1C1E26), 0);
-    lv_obj_t *title = lv_label_create(scr_setup); lv_label_set_text(title, "Impostazioni");
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 20);
-    
-    lbl_setup_ssid = lv_label_create(scr_setup); 
-    lv_obj_align(lbl_setup_ssid, LV_ALIGN_CENTER, 0, -40);
-    
-    lbl_setup_ip = lv_label_create(scr_setup); 
-    lv_obj_align(lbl_setup_ip, LV_ALIGN_CENTER, 0, 0);
-    
-    lbl_setup_gw = lv_label_create(scr_setup); 
-    lv_obj_align(lbl_setup_gw, LV_ALIGN_CENTER, 0, 40);
+    ui_page_header(scr_setup, "Impostazioni", "Rete e configurazione");
 
-    lv_obj_t *btn_reset = lv_button_create(scr_setup); 
-    lv_obj_align(btn_reset, LV_ALIGN_BOTTOM_LEFT, 50, -50); 
+    // Riquadro informazioni di rete
+    lv_obj_t *card = lv_obj_create(scr_setup);
+    lv_obj_set_size(card, 760, 180);
+    lv_obj_align(card, LV_ALIGN_TOP_LEFT, 20, 78);
+    lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+    ui_style_card(card);
+    lv_obj_set_style_bg_opa(card, LV_OPA_60, 0);
+    lv_obj_set_style_pad_all(card, 20, 0);
+    lv_obj_set_style_pad_row(card, 16, 0);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+
+    lv_obj_t *net_title = lv_label_create(card);
+    lv_obj_set_style_text_font(net_title, &font_it_16, 0);
+    lv_obj_set_style_text_color(net_title, lv_color_hex(UI_COL_TEXT_DIM), 0);
+    lv_label_set_text(net_title, LV_SYMBOL_WIFI "  Rete Wi-Fi");
+
+    lbl_setup_ssid = lv_label_create(card);
+    lv_obj_set_style_text_font(lbl_setup_ssid, &font_it_20, 0);
+    lv_label_set_text(lbl_setup_ssid, "SSID: --");
+
+    lbl_setup_ip = lv_label_create(card);
+    lv_obj_set_style_text_font(lbl_setup_ip, &font_it_20, 0);
+    lv_label_set_text(lbl_setup_ip, "IP: --");
+
+    lbl_setup_gw = lv_label_create(card);
+    lv_obj_set_style_text_font(lbl_setup_gw, &font_it_20, 0);
+    lv_label_set_text(lbl_setup_gw, "Gateway: --");
+
+    // Reset Wi-Fi: azione distruttiva, colore di pericolo e spiegazione accanto
+    lv_obj_t *btn_reset = lv_button_create(scr_setup);
+    lv_obj_set_size(btn_reset, 240, 56);
+    ui_style_button(btn_reset, UI_COL_DANGER);
+    lv_obj_align(btn_reset, LV_ALIGN_TOP_LEFT, 20, 286);
     lv_obj_add_event_cb(btn_reset, btn_reset_event_cb, LV_EVENT_CLICKED, NULL);
-    lv_label_set_text(lv_label_create(btn_reset), "RESET WIFI");
+    lv_obj_t *lbl_reset = lv_label_create(btn_reset);
+    lv_obj_set_style_text_font(lbl_reset, &font_it_20, 0);
+    lv_label_set_text(lbl_reset, LV_SYMBOL_REFRESH "  Reset Wi-Fi");
+    lv_obj_center(lbl_reset);
+
+    lv_obj_t *reset_hint = lv_label_create(scr_setup);
+    lv_obj_set_style_text_font(reset_hint, &font_it_16, 0);
+    lv_obj_set_style_text_color(reset_hint, lv_color_hex(UI_COL_TEXT_DIM), 0);
+    lv_obj_set_width(reset_hint, 480);
+    lv_label_set_text(reset_hint, "Cancella la rete salvata: al riavvio il termostato "
+                                  "apre la configurazione Wi-Fi.");
+    lv_obj_align(reset_hint, LV_ALIGN_TOP_LEFT, 284, 290);
     
     create_home_button(scr_setup);
 }
 
+// Prossime accensioni da programma settimanale: oggi (solo non ancora passate,
+// quella in corso evidenziata) e domani. Ricostruisce le pillole solo quando
+// cambiano giorno, mezz'ora corrente, programma o modalita'.
+static void fill_heat_row(lv_obj_t *row, uint64_t slots, int from_slot, bool is_today) {
+    lv_obj_clean(row);
+    int shown = 0;
+    int hidden = 0;
+    int i = 0;
+    while (i < 48) {
+        if (((slots >> i) & 1ULL) == 0ULL) { i++; continue; }
+        const int start = i;
+        while (i < 48 && ((slots >> i) & 1ULL) != 0ULL) i++;
+        const int end = i;                      // esclusivo, 48 = 24:00
+        if (is_today && end <= from_slot) continue;   // gia' passata
+
+        if (shown >= HEAT_MAX_PILLS) { hidden++; continue; }
+        char s[6], e[6], txt[24];
+        get_time_string_from_slot(start, s);
+        get_time_string_from_slot(end, e);
+        if (is_today && start <= from_slot) {
+            snprintf(txt, sizeof(txt), "fino alle %s", e);
+            add_heat_pill(row, txt, 1);
+        } else {
+            snprintf(txt, sizeof(txt), "%s-%s", s, e);
+            add_heat_pill(row, txt, is_today ? 0 : 2);
+        }
+        shown++;
+    }
+    if (hidden > 0) {
+        char more[8];
+        snprintf(more, sizeof(more), "+%d", hidden);
+        add_heat_pill(row, more, 3);
+    }
+    if (shown == 0) add_heat_pill(row, "nessuna", 3);
+}
+
 void update_main_info_label(bool force) {
     static int last_day_idx = -1;
-    static uint64_t last_slots = UINT64_MAX;
+    static int last_slot = -1;
+    static uint64_t last_today = UINT64_MAX;
+    static uint64_t last_tmrw = UINT64_MAX;
+    static int last_mode = -1;
+    static bool last_valid = false;
 
-    if(!lbl_date) return;
-    time_t now; time(&now); struct tm *timeinfo = localtime(&now);
-    if(!timeinfo) return;
-    int day_idx = timeinfo->tm_wday; 
-    int config_day_idx = (day_idx + 6) % 7;
+    if (!lbl_date || !heat_rows[0] || !heat_rows[1]) return;
 
-    uint64_t slots = configManager.data.weekSchedule[config_day_idx].timeSlots;
-    if (!force && day_idx == last_day_idx && slots == last_slots) return;
-
-    String info;
-    if (slots == 0) {
-        info = "Accensioni per oggi: nessuna";
-    } else {
-        String line1 = "Accensioni: ";
-        String line2 = "";
-        bool overflow = false;
-
-        int i = 0;
-        while (i < 48) {
-            if (((slots >> i) & 1ULL) == 0ULL) {
-                i++;
-                continue;
-            }
-
-            int start = i;
-            while (i < 48 && ((slots >> i) & 1ULL) != 0ULL) i++;
-            int end = i;
-
-            char buf_start[6];
-            char buf_end[6];
-            get_time_string_from_slot(start, buf_start);
-            get_time_string_from_slot(end, buf_end);
-
-            String chunk = "ON ";
-            chunk += buf_start;
-            chunk += " OFF ";
-            chunk += buf_end;
-
-            String chunk_sep = (line1 == "Accensioni: " && line2.length() == 0) ? chunk : " | " + chunk;
-
-            if ((line1.length() + chunk_sep.length()) <= 62) {
-                line1 += chunk_sep;
-                continue;
-            }
-            if (line2.length() == 0) {
-                line2 = chunk;
-                continue;
-            }
-            if ((line2.length() + 3 + chunk.length()) <= 62) {
-                line2 += " | ";
-                line2 += chunk;
-                continue;
-            }
-
-            overflow = true;
-            break;
+    const time_t now = time(NULL);
+    const bool time_valid = now >= 1704067200;   // 2024-01-01: NTP sincronizzato
+    struct tm tmv;
+    if (!time_valid || !localtime_r(&now, &tmv)) {
+        if (force || last_valid || last_day_idx == -1) {
+            set_label_text_if_changed(lbl_date, "Prossime accensioni (ora non ancora sincronizzata)");
+            lv_obj_clean(heat_rows[0]);
+            lv_obj_clean(heat_rows[1]);
+            add_heat_pill(heat_rows[0], "--", 3);
+            add_heat_pill(heat_rows[1], "--", 3);
+            last_valid = false;
+            last_day_idx = -2;
         }
-
-        info = line1;
-        if (line2.length() > 0) {
-            info += "\n";
-            info += line2;
-        }
-        if (overflow) info += " ...";
+        return;
     }
 
-    set_label_text_if_changed(lbl_date, info.c_str());
+    const int day_idx = (tmv.tm_wday + 6) % 7;        // 0 = lunedi' (come weekSchedule)
+    const int tmrw_idx = (day_idx + 1) % 7;
+    const int slot_now = tmv.tm_hour * 2 + (tmv.tm_min >= 30 ? 1 : 0);
+    const uint64_t today = configManager.data.weekSchedule[day_idx].timeSlots;
+    const uint64_t tmrw = configManager.data.weekSchedule[tmrw_idx].timeSlots;
+    const int mode = (int)thermo.getControlMode();
+
+    if (!force && last_valid && day_idx == last_day_idx && slot_now == last_slot &&
+        today == last_today && tmrw == last_tmrw && mode == last_mode) {
+        return;
+    }
+
+    if (thermo.getControlMode() == Thermostat::ControlMode::AUTO) {
+        set_label_text_if_changed(lbl_date, "Prossime accensioni");
+    } else {
+        char title[80];
+        snprintf(title, sizeof(title), "Prossime accensioni - programma sospeso (modo %s)",
+                 thermo.getControlModeName());
+        set_label_text_if_changed(lbl_date, title);
+    }
+    fill_heat_row(heat_rows[0], today, slot_now, true);
+    fill_heat_row(heat_rows[1], tmrw, 0, false);
+
+    last_valid = true;
     last_day_idx = day_idx;
-    last_slots = slots;
+    last_slot = slot_now;
+    last_today = today;
+    last_tmrw = tmrw;
+    last_mode = mode;
 }
 
 void ui_init_all() {
+    ui_theme_init_once();
     scr_main = lv_obj_create(NULL);
     scr_program = lv_obj_create(NULL);
     scr_setup = lv_obj_create(NULL);
@@ -1504,6 +2039,7 @@ void update_current_weather(String temp, String desc, String iconCode) {
     const lv_image_dsc_t *icon = map_weather_icon(iconCode);
     if (img_weather_today && icon) lv_image_set_src(img_weather_today, icon);
     if(lbl_weather_today_val) lv_label_set_text_fmt(lbl_weather_today_val, "%s°C %s", temp.c_str(), desc.c_str());
+    apply_weather_background(iconCode);
 }
 
 void update_forecast_item(int index, String day, String temp, String desc, String iconCode) {
@@ -1515,8 +2051,20 @@ void update_forecast_item(int index, String day, String temp, String desc, Strin
     }
 }
 
+// Impostato dal server web (altro task); letto solo qui, nel task dell'interfaccia.
+static volatile bool impegni_dirty = false;
+
+void ui_impegni_changed() {
+    impegni_dirty = true;
+}
+
 void update_ui() {
+    update_backlight();
     lv_obj_t *act = lv_scr_act();
+    if (impegni_dirty && act == scr_impegni) {
+        impegni_dirty = false;
+        load_impegni_to_ui();
+    }
     if (act == scr_program) {
         static int last_program_tab = -1;
         if (tv_days) {
@@ -1534,7 +2082,6 @@ void update_ui() {
 
     if (act == scr_main) {
         static char last_daytime[64] = {0};
-        static char last_climate[96] = {0};
         static int last_boost_visual_state = -1;
         static char last_boost_text[32] = {0};
 
@@ -1542,17 +2089,23 @@ void update_ui() {
         struct tm timeinfo;
         if (localtime_r(&now, &timeinfo)) {
             if (ui_lbl_hour) {
-                const char* days[] = {"Dom", "Lun", "Mar", "Mer", "Gio", "Ven", "Sab"};
-                const char* months[] = {"gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic"};
+                const char* days[] = {"Domenica", "Lunedì", "Martedì", "Mercoledì",
+                                      "Giovedì", "Venerdì", "Sabato"};
+                const char* months[] = {"Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Giugno",
+                                        "Luglio", "Agosto", "Settembre", "Ottobre", "Novembre", "Dicembre"};
                 int day_idx = (timeinfo.tm_wday >= 0 && timeinfo.tm_wday <= 6) ? timeinfo.tm_wday : 0;
                 int month_idx = (timeinfo.tm_mon >= 0 && timeinfo.tm_mon <= 11) ? timeinfo.tm_mon : 0;
 
                 char daytime_buf[64];
-                snprintf(
-                    daytime_buf, sizeof(daytime_buf),
-                    "%s %02d/%s %02d:%02d",
-                    days[day_idx], timeinfo.tm_mday, months[month_idx], timeinfo.tm_hour, timeinfo.tm_min
-                );
+                if (now < 1704067200) {   // ora non ancora sincronizzata (NTP)
+                    snprintf(daytime_buf, sizeof(daytime_buf), "--");
+                } else {
+                    snprintf(
+                        daytime_buf, sizeof(daytime_buf),
+                        "%s %d %s %02d:%02d",
+                        days[day_idx], timeinfo.tm_mday, months[month_idx], timeinfo.tm_hour, timeinfo.tm_min
+                    );
+                }
 
                 if (strcmp(daytime_buf, last_daytime) != 0) {
                     set_label_text_if_changed(ui_lbl_hour, daytime_buf);
@@ -1562,37 +2115,31 @@ void update_ui() {
             }
         }
 
+        update_status_bar();
+
         const bool sensor_ok = thermo.isSensorOk();
         float t = sensor_ok ? thermo.getCurrentTemp() : NAN;
         float h = sensor_ok ? thermo.getHumidity() : NAN;
         float p = thermo.getPressure();
 
-        if(ui_lbl_temp_val) {
+        {
             char temp_buf[12];
             char hum_buf[12];
             char press_buf[12];
 
-            if (isnan(t)) snprintf(temp_buf, sizeof(temp_buf), "--.-C");
-            else snprintf(temp_buf, sizeof(temp_buf), "%.1fC", t);
+            if (isnan(t)) snprintf(temp_buf, sizeof(temp_buf), "--.-\xC2\xB0" "C");
+            else snprintf(temp_buf, sizeof(temp_buf), "%.1f\xC2\xB0" "C", t);
 
-            if (isnan(h)) snprintf(hum_buf, sizeof(hum_buf), "--%%");
-            else snprintf(hum_buf, sizeof(hum_buf), "%.0f%%", h);
+            if (isnan(h)) snprintf(hum_buf, sizeof(hum_buf), "--");
+            else snprintf(hum_buf, sizeof(hum_buf), "%.0f", h);
 
-            if (isnan(p) || p <= 0) snprintf(press_buf, sizeof(press_buf), "--");
+            if (isnan(p) || p <= 0) snprintf(press_buf, sizeof(press_buf), "----");
             else snprintf(press_buf, sizeof(press_buf), "%.0f", p);
 
-            char climate_buf[96];
-            snprintf(
-                climate_buf, sizeof(climate_buf),
-                "Clima Interno: T %s  H %s  P %s hPa",
-                temp_buf, hum_buf, press_buf
-            );
-
-            if (strcmp(climate_buf, last_climate) != 0) {
-                set_label_text_if_changed(ui_lbl_temp_val, climate_buf);
-                strncpy(last_climate, climate_buf, sizeof(last_climate) - 1);
-                last_climate[sizeof(last_climate) - 1] = '\0';
-            }
+            // set_label_text_if_changed ridisegna solo se il testo cambia davvero
+            set_label_text_if_changed(ui_lbl_temp_val, temp_buf);
+            set_label_text_if_changed(ui_lbl_hum_val, hum_buf);
+            set_label_text_if_changed(ui_lbl_press_val, press_buf);
         }
 
         int boost_visual_state = 0;

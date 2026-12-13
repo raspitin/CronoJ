@@ -106,6 +106,7 @@ private:
     IPAddress _relayIP;     
     bool _relayOnline = false;
     unsigned long _lastHeartbeat = 0;
+    unsigned long _lastDiscoverySentMs = 0;
     unsigned long _lastRelayStatusCheckMs = 0;
     unsigned long _lastRelayCmdAttemptMs = 0;
 

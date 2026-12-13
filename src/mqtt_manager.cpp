@@ -43,6 +43,10 @@ boolean reconnect() {
     return mqttClient.connected(); // <--- mqttClient
 }
 
+bool mqtt_is_connected() {
+    return mqttClient.connected();
+}
+
 void mqtt_setup() {
     mqttClient.setServer(MQTT_SERVER, MQTT_PORT); // <--- mqttClient
     mqttClient.setCallback(callback);             // <--- mqttClient

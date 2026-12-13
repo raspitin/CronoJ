@@ -64,16 +64,18 @@ bool setup_network() {
     wm.addParameter(&custom_country);
     wm.addParameter(&custom_tz);
 
-    // CALLBACK: Se non trova WiFi e apre l'AP, aggiorna la Splash Screen con QR e istruzioni
+    // CALLBACK: Se non trova WiFi e apre l'AP, mostra le istruzioni di configurazione.
+    // WiFiManager la chiama in modo sincrono dentro autoConnect(), nello stesso task
+    // di setup(): nessun altro task usa LVGL in questa fase (il task meteo parte dopo).
     wm.setAPCallback([](WiFiManager *myWiFiManager) {
         (void)myWiFiManager;
         Serial.println("Modalità Configurazione AP Attiva");
-        // Avoid LVGL calls from WiFiManager callback context to prevent races/panics.
+        ui_splash_show_wifi_setup(WIFI_SETUP_PORTAL_TIMEOUT_S);
     });
 
     wm.setSaveConfigCallback(saveConfigCallback);
     wm.setDebugOutput(true);
-    wm.setConfigPortalTimeout(180); 
+    wm.setConfigPortalTimeout(WIFI_SETUP_PORTAL_TIMEOUT_S);
 
     // Avvio connessione automatica
     bool res = false;
@@ -106,8 +108,16 @@ bool setup_network() {
         strlcpy(configManager.data.timezone, tz.c_str(), sizeof(configManager.data.timezone));
         
         Serial.printf("Salvati: City='%s' Country='%s'\n", city.c_str(), country.c_str());
-        
+
         configManager.saveConfig();
+
+        // Dopo il portale il suo web server puo' tenere ancora occupata la porta 80
+        // (AsyncTCP "bind error -8": interfaccia web del termostato non disponibile).
+        // Un riavvio riparte pulito con le nuove credenziali.
+        Serial.println("Configurazione salvata: riavvio...");
+        ui_splash_show_status("Configurazione salvata: riavvio...");
+        delay(1000);
+        ESP.restart();
     }
 
     configTime(0, 0, "pool.ntp.org", "time.nist.gov");
