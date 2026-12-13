@@ -74,5 +74,10 @@
 #define MQTT_TOPIC_TARGET "home/thermostat/target"       // temp target (lettura)
 #define MQTT_TOPIC_SET    "home/thermostat/target/set"   // temp target (scrittura)
 #define MQTT_TOPIC_MODE   "home/thermostat/mode/set"     // heat/off/auto
+// Stato per Home Assistant / Google Home (pubblicati con retain)
+#define MQTT_TOPIC_MODE_STATE "home/thermostat/mode"         // auto/heat/off
+#define MQTT_TOPIC_ACTION     "home/thermostat/action"       // heating/idle/off
+#define MQTT_TOPIC_HUMIDITY   "home/thermostat/humidity"     // umidita' %
+#define MQTT_TOPIC_AVAIL      "home/thermostat/availability" // online/offline (LWT)
 
 #endif

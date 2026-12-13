@@ -234,13 +234,53 @@ python tools/gen_accents.py
 
 ## MQTT
 
+I valori pubblicati sono conservati dal broker (retain): dopo un riavvio Home Assistant ritrova subito l'ultimo stato.
+
 | Topic | Direzione | Contenuto |
 |---|---|---|
-| `home/thermostat/state` | pubblicato | riscaldamento acceso/spento |
-| `home/thermostat/temperature` | pubblicato | temperatura attuale |
+| `home/thermostat/temperature` | pubblicato | temperatura interna |
+| `home/thermostat/humidity` | pubblicato | umidità in % |
 | `home/thermostat/target` | pubblicato | obiettivo attuale |
-| `home/thermostat/target/set` | ricevuto | obiettivo manuale (10–35 °C) |
-| `home/thermostat/mode/set` | ricevuto | `heat`, `off`, `auto` |
+| `home/thermostat/mode` | pubblicato | `auto` (programma), `heat` (acceso o obiettivo manuale), `off` |
+| `home/thermostat/action` | pubblicato | `heating`, `idle`, `off` |
+| `home/thermostat/availability` | pubblicato | `online`, oppure `offline` se il display sparisce (LWT) |
+| `home/thermostat/state` | pubblicato | uscita del relè: `heating` / `off` (storico) |
+| `home/thermostat/target/set` | ricevuto | obiettivo manuale (10–35 °C), passa in `heat` |
+| `home/thermostat/mode/set` | ricevuto | `auto`, `heat`, `off` |
+
+`off` da MQTT resta attivo finché non arriva `auto`. È diverso dal pulsante "Spegni" sul display, che salta solo la fascia in corso.
+
+## Home Assistant e Google Home
+
+Il termostato si integra in Home Assistant come entità `climate` MQTT. Da lì può essere esposto a Google Home, con l'integrazione Google Assistant o con Home Assistant Cloud. In `configuration.yaml`:
+
+```yaml
+mqtt:
+  climate:
+    - name: "Termostato Sala"
+      unique_id: "termostato_esp32_sala"
+      current_temperature_topic: "home/thermostat/temperature"
+      current_humidity_topic: "home/thermostat/humidity"
+      temperature_state_topic: "home/thermostat/target"
+      temperature_command_topic: "home/thermostat/target/set"
+      mode_state_topic: "home/thermostat/mode"
+      mode_command_topic: "home/thermostat/mode/set"
+      action_topic: "home/thermostat/action"
+      availability_topic: "home/thermostat/availability"
+      min_temp: 15
+      max_temp: 30
+      temp_step: 0.5
+      modes:
+        - "auto"
+        - "heat"
+        - "off"
+```
+
+Da Google Home si sceglie tra automatico (programma settimanale), riscaldamento (con l'obiettivo impostato) e spento. La temperatura esterna mostrata da Google viene dal meteo di Google, non dal termostato.
+
+## Meteo
+
+Il display scarica ogni 30 minuti le previsioni OpenWeather (`/data/2.5/forecast`) per la città e il paese impostati nella configurazione. Le previsioni sono a passi di 3 ore: per "oggi" il display mostra quella più vicina, quindi non è una misura dal vivo.
 
 ## Risoluzione dei problemi
 
