@@ -37,7 +37,7 @@ La cartella `include/` contiene solo header necessari alla build. Verifica fatta
 - `mqtt_manager.h`
 - `network_manager.h`
 - `ota_manager.h`
-- `secrets.h`
+- `secrets.h` (non versionato: crealo copiando `secrets.h.example`)
 - `thermostat.h`
 - `ui.h`
 - `web_interface.h`
@@ -56,6 +56,15 @@ La cartella `include/` contiene solo header necessari alla build. Verifica fatta
 - Estensione PlatformIO
 
 ## Configurazione
+
+### Segreti
+
+I file `secrets.h` sono esclusi da git. Prima della prima build creali dai modelli e inserisci i valori reali (la lista `SECRET_TOKENS` deve essere identica sui due file):
+
+```powershell
+Copy-Item include/secrets.h.example include/secrets.h
+Copy-Item ESP-01S-SlaveRelay/src/secrets.h.example ESP-01S-SlaveRelay/src/secrets.h
+```
 
 Parametri principali in `include/config.h`:
 
