@@ -1,181 +1,268 @@
-# Smart Thermostat ESP32-S3 (JC8048W550)
+# CronoJ – Cronotermostato smart ESP32-S3 (JC8048W550)
 
-Termostato smart basato su ESP32-S3 con display touch JC8048W550 (800x480), interfaccia LVGL, gestione relè locale/remoto, programmazione settimanale, meteo, MQTT, InfluxDB e aggiornamento firmware OTA.
+Cronotermostato basato su ESP32-S3 con display touch JC8048W550 (800x480) e interfaccia LVGL 9. Comanda la caldaia tramite un relè remoto ESP-01S in Wi-Fi, con programmazione settimanale, meteo, impegni, MQTT, InfluxDB e aggiornamento firmware via rete.
 
 ## Caratteristiche principali
 
-- UI touch con LVGL 9 ottimizzata per pannello RGB ST7262.
-- Anti-tearing e tuning touch per miglior fluidita e risposta.
-- Programmazione settimanale con slot da 30 minuti.
-- Modalita boost temporizzata con verifica reale dello stato relè.
-- Supporto relè locale su GPIO o relè remoto (ESP-01S) via rete.
-- Discovery relè remoto via broadcast UDP + heartbeat.
-- Controllo relè remoto con endpoint HTTP (`/on`, `/off`, `/status`).
-- Meteo da OpenWeather (URL API configurabile).
-- Dashboard e setup via web (stato, config, schedule, OTA).
-- Telemetria MQTT e InfluxDB.
-- mDNS attivo: hostname locale `cronoj.local`.
-- OTA firmware via web e via PlatformIO (`espota`) con password.
+### Display
+- Home con data e ora, temperatura interna come elemento principale, umidità, pressione, meteo di oggi e domani e sfondo che cambia con il meteo.
+- **Prossime accensioni** di oggi e domani, mostrate come "pillole" orarie.
+- **Pulsante principale** con quattro stati:
+  - in fascia e acceso: "Riscaldamento acceso fino alle HH:MM";
+  - temperatura raggiunta (verde);
+  - boost in corso;
+  - fuori fascia.
 
-## Architettura rapida
+  Il tocco avvia il boost oppure spegne. "Spegni" salta solo la fascia in corso: alla sua fine il programma riprende da solo.
+- **Programmazione settimanale** con fasce da 30 minuti e copia tra giorni.
+- **Impegni**: promemoria con data, gestibili anche dalla pagina web.
+- **Setup**:
+  - riquadri Display e Relè con rete, IP, gateway, stato, uscita e qualità del segnale Wi-Fi;
+  - pulsanti *Wi-Fi con WPS*, *Configura relè* e *Reset Wi-Fi*.
+- Attenuazione dello schermo dopo 5 minuti di inattività: il primo tocco riaccende soltanto.
+- Lettere accentate italiane nei font (`src/font_it.c`).
 
-- `src/main.cpp`: loop principale, task meteo, watchdog, integrazione moduli.
-- `src/ui.cpp`: logica UI LVGL.
-- `src/thermostat.cpp`: logica termostato, relè e heartbeat/discovery.
-- `src/web_interface.cpp`: dashboard/setup web e OTA web.
-- `src/ota_manager.cpp`: OTA Arduino per upload da PlatformIO via rete.
-- `src/config_manager.cpp`: persistenza configurazione in LittleFS (`/config.json`).
+### Sicurezza del riscaldamento
+- **Guasto sensori:** senza letture AHT20 valide e plausibili per 60 s il riscaldamento si spegne e accensioni e boost vengono rifiutati. I sensori si reinizializzano ogni 30 s; il BMP280 (pressione) è facoltativo.
+- **Durata massima:** dopo 4 ore di accensione continua scatta una pausa forzata di 20 minuti.
+- **Keepalive:** mentre scalda, il display ripete `/on` al relè ogni minuto. Il relè si spegne da solo se non riceve comandi per 5 minuti (display bloccato, riavviato o senza rete).
+- **Allarmi:** compaiono su schermo, pagina web, syslog e InfluxDB. Con sensori guasti non vengono pubblicate temperature finte.
+- **Soglie:** sono configurabili in `include/config.h`, sezione "SICUREZZA RISCALDAMENTO".
 
-## Cartella include
+### Rete e integrazioni
+- Relè remoto ESP-01S trovato in automatico (broadcast UDP `RELAY_HERE_V1` sulla porta 9876).
+- **Comandi al relè firmati:**
+  1. il display chiede una sfida al relè (`/nonce`);
+  2. firma il comando con HMAC-SHA256 e la chiave condivisa.
 
-La cartella `include/` contiene solo header necessari alla build. Verifica fatta su include diretti nel codice e su include indiretti (LVGL):
+  Le sfide valgono una sola volta e per 10 s: un comando intercettato non si può ripetere.
+- **Configurazione Wi-Fi:**
+  - dal telefono (portale, con QR code) oppure con il **tasto WPS** del router;
+  - con una nuova rete, il display configura da solo anche il relè.
+- Pagina web (stato, configurazione, programma, impegni, OTA).
+- MQTT, InfluxDB e syslog.
+- mDNS: `cronoj.local`.
+- Aggiornamento firmware via rete per display e relè.
 
-- `config.h`
-- `config_manager.h`
-- `influx_manager.h`
-- `lv_conf.h` (necessario via `LV_CONF_INCLUDE_SIMPLE` in `platformio.ini`)
-- `mqtt_manager.h`
-- `network_manager.h`
-- `ota_manager.h`
-- `secrets.h` (non versionato: crealo copiando `secrets.h.example`)
-- `thermostat.h`
-- `ui.h`
-- `web_interface.h`
+## Struttura
+
+| Percorso | Contenuto |
+|---|---|
+| `src/main.cpp` | loop principale, task meteo, watchdog, integrazione dei moduli |
+| `src/ui.cpp` | interfaccia LVGL (home, programma, impegni, setup, splash) |
+| `src/thermostat.cpp` | logica del termostato, sicurezza, relè (discovery, comandi firmati) |
+| `src/wifi_provision.cpp` | WPS e configurazione del relè tramite la rete `Relay_Setup` |
+| `src/network_manager.cpp` | connessione Wi-Fi e portale di configurazione non bloccante |
+| `src/web_interface.cpp` | pagina web, API e OTA via web |
+| `src/ota_manager.cpp` | OTA da PlatformIO (espota) |
+| `src/config_manager.cpp` | configurazione in LittleFS (`/config.json`) |
+| `src/font_it.c` | font con lettere accentate (generato da `tools/gen_accents.py`) |
+| `include/ui_theme.h` | palette dei colori e dichiarazioni dei font |
+| `ESP-01S-SlaveRelay/` | firmware del relè remoto (progetto PlatformIO separato) |
 
 ## Requisiti
 
 ### Hardware
-
 - Board JC8048W550 (ESP32-S3 + display touch RGB).
-- Sensori I2C supportati nel progetto (AHT20 + BMP280).
-- Opzionale: relè remoto ESP-01S con firmware slave.
+- Sensori I2C AHT20 (temperatura e umidità) e, facoltativo, BMP280 (pressione).
+- Modulo relè ESP-01S (ESP8266) collegato alla caldaia.
+- Rete Wi-Fi a **2,4 GHz**: né l'ESP32 né l'ESP8266 vedono le reti a 5 GHz.
 
 ### Software
-
-- Visual Studio Code
-- Estensione PlatformIO
+- Visual Studio Code con l'estensione PlatformIO.
 
 ## Configurazione
 
 ### Segreti
 
-I file `secrets.h` sono esclusi da git. Prima della prima build creali dai modelli e inserisci i valori reali (la lista `SECRET_TOKENS` deve essere identica sui due file):
+I file `secrets.h` sono esclusi da git. Prima della prima build creali dai modelli e inserisci i valori reali:
 
 ```powershell
 Copy-Item include/secrets.h.example include/secrets.h
+```
+
+```powershell
 Copy-Item ESP-01S-SlaveRelay/src/secrets.h.example ESP-01S-SlaveRelay/src/secrets.h
 ```
 
-Parametri principali in `include/config.h`:
+| Valore | Dove | Note |
+|---|---|---|
+| `RELAY_CMD_KEY` | display e relè, **identica** | chiave per firmare i comandi `/on` e `/off` |
+| `RELAY_SETUP_AP_PASSWORD` | display e relè, **identica** | password della rete `Relay_Setup` (min. 8 caratteri) |
+| `RELAY_OTA_PASSWORD` | solo relè | aggiornamento del relè via rete |
+| `INFLUXDB_*` | solo display | URL, token, organizzazione e bucket |
 
-- `DEVICE_HOSTNAME` (default: `cronoj`)
-- `RELAY_PIN` (`-1` = solo relè remoto)
-- `DEFAULT_REMOTE_RELAY_IP`
-- `DISCOVERY_PORT`, `DISCOVERY_PACKET_CONTENT`
-- `MQTT_*`
-- credenziali OTA:
-  - `OTA_WEB_USERNAME`
-  - `OTA_WEB_PASSWORD`
-  - `OTA_ARDUINO_PASSWORD`
-  - `OTA_ARDUINO_PORT`
+Genera chiave e password a caso, ad esempio in PowerShell 7:
 
-Configurazione runtime salvata in LittleFS (web/captive portal):
+```powershell
+-join ([Security.Cryptography.RandomNumberGenerator]::GetBytes(32) | % { '{0:x2}' -f $_ })
+```
 
-- WiFi
-- OpenWeather key/url/citta/paese
-- timezone
-- InfluxDB URL/org/bucket/token
-- schedule settimanale
+Se `RELAY_CMD_KEY` è diversa sui due firmware il relè rifiuta i comandi (HTTP 403) e la caldaia resta spenta. Quando la cambi, aggiorna relè e display uno subito dopo l'altro.
 
-## Build e upload USB
+### Parametri in `include/config.h`
+- `DEVICE_HOSTNAME` (default `cronoj`).
+- `RELAY_PIN` (`-1` = solo relè remoto), `DEFAULT_REMOTE_RELAY_IP`, `DISCOVERY_PORT`.
+- `TARGET_HEAT_ON` / `TARGET_HEAT_OFF` (22 °C in fascia, 16 °C fuori) e `TEMP_HYSTERESIS`.
+- Soglie di sicurezza: sezione "SICUREZZA RISCALDAMENTO".
+- Schermo: `DISPLAY_BRIGHTNESS_ACTIVE`, `DISPLAY_BRIGHTNESS_DIM`, `DISPLAY_DIM_AFTER_MS`.
+- Rete di configurazione: `WIFI_SETUP_AP_SSID`, `WIFI_SETUP_AP_PASSWORD`, `WIFI_SETUP_PORTAL_TIMEOUT_S`.
+- `MQTT_*`, `SYSLOG_*`.
+- Credenziali OTA: `OTA_WEB_USERNAME`, `OTA_WEB_PASSWORD`, `OTA_ARDUINO_PASSWORD`, `OTA_ARDUINO_PORT`.
+
+Configurazione salvata in LittleFS e modificabile da portale o pagina web: Wi-Fi, OpenWeather (chiave, città, paese), fuso orario, InfluxDB, programma settimanale, impegni.
+
+## Primo avvio e Wi-Fi
+
+Se il display non ha una rete salvata apre la schermata di configurazione (per 3 minuti, poi prosegue senza rete):
+
+- **Con il telefono:** collegati alla rete `Termostato_Setup` (direttamente o con il QR code) e scegli la tua rete nella pagina che si apre (oppure `http://192.168.4.1`).
+- **Con il WPS:** tocca **Configura con WPS** e premi entro 2 minuti il tasto WPS del router.
+
+Ricevuta la rete il termostato si riavvia. Se il relè non compare sulla rete entro 20 secondi, il display gli passa nome e password tramite la rete `Relay_Setup` e mostra l'avanzamento.
+
+Dalla pagina **Setup**:
+
+- **Wi-Fi con WPS:** cambia rete senza reset. Se non riesce, il termostato torna alla rete precedente.
+- **Configura relè:** passa la rete al relè quando è in configurazione.
+- **Reset Wi-Fi:** cancella la rete salvata.
+
+## Relè ESP-01S (`ESP-01S-SlaveRelay/`)
+
+Firmware 1.4. Uscita su GPIO0 (attiva bassa); LED blu su GPIO2.
+
+| Endpoint | Descrizione |
+|---|---|
+| `GET /status` | `{"status":"ON\|OFF","rssi":-70,"uptime":123,"fw":"1.4"}` |
+| `GET /nonce` | sfida monouso per il prossimo comando |
+| `GET /on?n=<sfida>&sig=<firma>` | accende (firma = HMAC-SHA256 di `on\|<sfida>`) |
+| `GET /off?n=<sfida>&sig=<firma>` | spegne (firma = HMAC-SHA256 di `off\|<sfida>`) |
+
+Il relè si spegne da solo se resta acceso senza `/on` per 5 minuti.
+
+### Configurazione della rete
+Senza una rete valida il relè apre la rete **`Relay_Setup`**, protetta da `RELAY_SETUP_AP_PASSWORD`, per 3 minuti, poi si riavvia e la riapre. Mentre è aperta, il LED resta acceso fisso.
+
+Per rimettere in configurazione un relè già collegato:
+
+1. Accendilo e spegnilo **3 volte**, lasciandolo acceso **meno di 3 secondi** ogni volta (il LED lampeggia).
+2. Alla terza accensione lascialo acceso.
+3. Sul display tocca **Configura relè**.
+
+### Primo caricamento (seriale)
+Serve un adattatore USB-seriale per ESP-01, con GPIO0 collegato a GND durante il caricamento:
+
+```powershell
+pio run -d ESP-01S-SlaveRelay -e esp01_1m -t upload
+```
+
+Gli adattatori con chip CH340 contraffatto possono essere bloccati dai driver Windows recenti. In quel caso carica da Linux:
 
 ```bash
-pio run
+esptool --chip esp8266 --port /dev/ttyUSB0 --baud 115200 write_flash 0x0 firmware.bin
+```
+
+Dopo il caricamento togli il collegamento GPIO0–GND e riavvia il modulo.
+
+### Aggiornamento via rete
+Il firmware 1.2 e successivi si aggiornano via rete (porta 8266). La password è `RELAY_OTA_PASSWORD`, passata come variabile d'ambiente. Durante l'aggiornamento il relè resta spento.
+
+```powershell
+$env:RELAY_OTA_PASSWORD = "..."
+```
+
+```powershell
+pio run -d ESP-01S-SlaveRelay -e esp01_1m_ota -t upload --upload-port <IP del relè>
+```
+
+## Display: build e caricamento
+
+```powershell
 pio run -e jc8048w550 -t upload
 ```
 
-## OTA firmware
+### OTA via pagina web
+Nella scheda Setup della pagina web:
 
-Il progetto supporta due modalita OTA.
+1. inserisci utente e password OTA;
+2. scegli il file `.bin`;
+3. avvia l'upload.
 
-### 1) OTA via Web UI
-
-Nel tab Setup della dashboard web:
-
-- inserisci `OTA User` e `OTA Password`
-- seleziona il file `.bin`
-- avvia upload
-
-Endpoint usato: `POST /api/ota` con Basic Auth.
-
-Esempio CLI (PowerShell):
+Endpoint: `POST /api/ota` con Basic Auth.
 
 ```powershell
-curl.exe -u "admin:ChangeMe_OTA_Web" -X POST -F "firmware=@.pio/build/jc8048w550/firmware.bin" http://cronoj.local/api/ota
+curl.exe -u "admin:<OTA_WEB_PASSWORD>" -X POST -F "firmware=@.pio/build/jc8048w550/firmware.bin" http://cronoj.local/api/ota
 ```
 
-### 2) OTA da PlatformIO (espota)
+### OTA da PlatformIO (espota)
+Usa l'ambiente `jc8048w550_ota` e imposta prima:
 
-Ambiente dedicato in `platformio.ini`: `jc8048w550_ota`.
-
-Prima di lanciare l'upload, imposta:
-
-- `JC8048W550_OTA_PASS`: password OTA Arduino (`OTA_ARDUINO_PASSWORD`)
-- `JC8048W550_OTA_HOST`: IP del tuo PC sulla stessa LAN del dispositivo (non l'IP dell'ESP)
-
-Esempio (PowerShell):
+- `JC8048W550_OTA_PASS`: password OTA (`OTA_ARDUINO_PASSWORD`);
+- `JC8048W550_OTA_HOST`: IP del **PC** sulla stessa rete (non quello del display).
 
 ```powershell
-$env:JC8048W550_OTA_PASS="ChangeMe_OTA_PIO"
-$env:JC8048W550_OTA_HOST="192.168.1.200"
+$env:JC8048W550_OTA_PASS = "..."
+```
+
+```powershell
+$env:JC8048W550_OTA_HOST = "192.168.1.200"
+```
+
+```powershell
 pio run -e jc8048w550_ota -t upload
 ```
 
-Note:
+## Lettere accentate
 
-- L'ESP espone OTA su `cronoj.local:3232` (porta configurabile).
-- Se `JC8048W550_OTA_HOST` non e impostata correttamente, `espota` puo fallire con `No response from device`.
+I font LVGL di serie non hanno le lettere accentate. `src/font_it.c` contiene solo È à è é ì ò ù e per tutto il resto rimanda ai font Montserrat. Per aggiungere caratteri modifica e rilancia il generatore:
 
-## Primo avvio
+```powershell
+python tools/gen_accents.py
+```
 
-Se non trova una rete salvata, il dispositivo apre AP di configurazione:
+## API web
 
-- SSID: `Termostato_Setup`
-- password AP: da `WIFI_SETUP_AP_PASSWORD` (vuota = AP aperto)
+| Metodo | Percorso | Descrizione |
+|---|---|---|
+| GET | `/api/status` | temperatura, umidità, pressione, obiettivo, relè, stato dei sensori e della sicurezza |
+| GET / POST | `/api/config` | configurazione |
+| GET / POST | `/api/schedule` | programma settimanale |
+| GET | `/api/impegni` | elenco impegni |
+| POST | `/api/impegni` | nuovo impegno: `{"date":"YYYY-MM-DD","text":"..."}` (max 200 byte, max 40 impegni) |
+| DELETE | `/api/impegni?id=<id>` | elimina un impegno |
+| POST | `/api/ota` | aggiornamento firmware (Basic Auth) |
 
-Da captive portal puoi impostare WiFi e parametri base.
+## MQTT
 
-## API web principali
+| Topic | Direzione | Contenuto |
+|---|---|---|
+| `home/thermostat/state` | pubblicato | riscaldamento acceso/spento |
+| `home/thermostat/temperature` | pubblicato | temperatura attuale |
+| `home/thermostat/target` | pubblicato | obiettivo attuale |
+| `home/thermostat/target/set` | ricevuto | obiettivo manuale (10–35 °C) |
+| `home/thermostat/mode/set` | ricevuto | `heat`, `off`, `auto` |
 
-- `GET /api/status`
-- `GET /api/config`
-- `POST /api/config`
-- `GET /api/schedule`
-- `POST /api/schedule`
-- `POST /api/ota` (Basic Auth)
+## Risoluzione dei problemi
 
-## Troubleshooting rapido
-
-- Tearing/artifacts: controlla i flag display in `platformio.ini`.
-- OTA PlatformIO non parte:
-  - verifica che `cronoj.local` risolva
-  - imposta `JC8048W550_OTA_HOST` con IP LAN del PC
-  - verifica password OTA
-  - controlla firewall locale
-- Relè remoto offline:
-  - verifica heartbeat e endpoint `/status`
-  - verifica IP fallback e rete locale
+- **Relè offline:**
+  - controlla `http://<IP relè>/status` e il segnale nella pagina Setup (sotto -80 dBm avvicinalo al router);
+  - il relè deve stare sulla stessa rete a 2,4 GHz del display.
+- **Il relè non esegue i comandi** (log "firma rifiutata"): `RELAY_CMD_KEY` è diversa tra display e relè.
+- **"Rete Relay_Setup non trovata":** il relè è già collegato oppure spento. Per riconfigurarlo usa le 3 accensioni rapide.
+- **WPS non riuscito:** controlla che il WPS sia attivo sul router e che nessun altro dispositivo lo stia usando nello stesso momento.
+- **OTA del display non parte:**
+  - verifica che `cronoj.local` risolva;
+  - imposta `JC8048W550_OTA_HOST`;
+  - controlla la password e il firewall del PC.
+- **Tearing o artefatti:** controlla i flag del display in `platformio.ini`.
 
 ## Sicurezza
 
-Prima della messa in esercizio:
-
-- cambia tutte le password OTA di default in `include/config.h`
-- evita credenziali deboli
-- limita accesso LAN al dispositivo
+- I comandi al relè sono firmati, ma `/status` resta leggibile da tutta la rete locale.
+- Il broker MQTT è configurato senza utente né password (`MQTT_USER` e `MQTT_PASS` vuoti): chi è sulla rete locale può cambiare obiettivo e modalità. Se la rete non è fidata, proteggi il broker.
+- Prima della messa in esercizio cambia tutte le password OTA di default in `include/config.h`.
+- Non esporre display e relè su Internet: usa una VPN per l'accesso da fuori.
 
 ## Licenza
 
-Questo progetto e distribuito con licenza `PolyForm-Noncommercial-1.0.0` (vedi file `LICENSE`).
-
-Uso commerciale non consentito senza accordo separato con l'autore.
+Progetto distribuito con licenza `PolyForm-Noncommercial-1.0.0` (vedi `LICENSE`). Uso commerciale non consentito senza accordo separato con l'autore.
