@@ -427,20 +427,28 @@ static const char *index_html = R"rawliteral(
 </body></html>
 )rawliteral";
 
-static String *get_body_buffer(AsyncWebServerRequest *request, size_t total) {
-    if (request->_tempObject == nullptr) {
-        String *body = new String();
-        body->reserve(total + 1);
-        request->_tempObject = body;
+// Corpo JSON delle POST: arriva a pezzi e si raccoglie in un buffer allocato con
+// malloc, perche' la libreria libera _tempObject con free() se la connessione cade.
+#define JSON_BODY_MAX 4096
+
+static void collect_json_body(AsyncWebServerRequest *request, uint8_t *data, size_t len,
+                              size_t index, size_t total) {
+    if (total == 0 || total > JSON_BODY_MAX) return;
+    if (index == 0) {
+        if (request->_tempObject) free(request->_tempObject);
+        request->_tempObject = malloc(total + 1);
     }
-    return reinterpret_cast<String *>(request->_tempObject);
+    char *buf = reinterpret_cast<char *>(request->_tempObject);
+    if (!buf || index + len > total) return;
+    memcpy(buf + index, data, len);
+    if (index + len == total) buf[total] = '\0';
 }
 
-static void free_body_buffer(AsyncWebServerRequest *request) {
-    if (request->_tempObject != nullptr) {
-        delete reinterpret_cast<String *>(request->_tempObject);
-        request->_tempObject = nullptr;
-    }
+// Restituisce il corpo completo (da liberare con free) o nullptr.
+static char *take_json_body(AsyncWebServerRequest *request) {
+    char *body = reinterpret_cast<char *>(request->_tempObject);
+    request->_tempObject = nullptr;
+    return body;
 }
 
 static bool parse_slot_mask(JsonVariantConst value, uint64_t &out_mask) {
@@ -739,25 +747,21 @@ void setup_web_server() {
         }
     );
 
-    server.onRequestBody([](AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) {
-        if (request->method() != HTTP_POST) return;
-        const String url = request->url();
-        if (url != "/api/config" && url != "/api/schedule") return;
-
-        if (index == 0) {
-            free_body_buffer(request);
-        }
-
-        String *body = get_body_buffer(request, total);
-        body->concat(reinterpret_cast<const char *>(data), len);
-        if ((index + len) < total) return;
-
-        if (url == "/api/config") {
+    // POST con corpo JSON: ogni percorso ha il suo gestore (come /api/impegni).
+    // Senza un gestore registrato la libreria, a fine richiesta, risponde da sola
+    // 500 e copre la risposta gia' preparata: era l'errore al salvataggio.
+    server.on("/api/config", HTTP_POST,
+        [](AsyncWebServerRequest *request) {
+            char *body = take_json_body(request);
+            if (!body) {
+                request->send(400, "text/plain", "Richiesta vuota o troppo lunga");
+                return;
+            }
             StaticJsonDocument<1024> doc;
-            DeserializationError error = deserializeJson(doc, *body);
+            DeserializationError error = deserializeJson(doc, static_cast<const char *>(body));
+            free(body);
             if (error) {
                 request->send(400, "text/plain", "Invalid JSON");
-                free_body_buffer(request);
                 return;
             }
 
@@ -776,34 +780,42 @@ void setup_web_server() {
             } else {
                 request->send(500, "text/plain", "Save Failed");
             }
-            free_body_buffer(request);
-            return;
-        }
+        },
+        nullptr,
+        collect_json_body
+    );
 
-        if (url == "/api/schedule") {
+    server.on("/api/schedule", HTTP_POST,
+        [](AsyncWebServerRequest *request) {
+            char *body = take_json_body(request);
+            if (!body) {
+                request->send(400, "text/plain", "Richiesta vuota o troppo lunga");
+                return;
+            }
             StaticJsonDocument<2048> doc;
-            DeserializationError error = deserializeJson(doc, *body);
+            DeserializationError error = deserializeJson(doc, static_cast<const char *>(body));
+            free(body);
             if (error) {
                 request->send(400, "text/plain", "Invalid JSON");
-                free_body_buffer(request);
                 return;
             }
 
             JsonArray schedule = doc["schedule"].as<JsonArray>();
             if (schedule.isNull() || schedule.size() != 7) {
                 request->send(400, "text/plain", "Invalid schedule payload");
-                free_body_buffer(request);
                 return;
             }
 
+            // Prima si validano tutti i giorni, poi si applica: niente programmi a meta'.
+            uint64_t masks[7];
             for (int day = 0; day < 7; day++) {
-                uint64_t parsed_mask = 0;
-                if (!parse_slot_mask(schedule[day], parsed_mask)) {
+                if (!parse_slot_mask(schedule[day], masks[day])) {
                     request->send(400, "text/plain", "Invalid schedule value");
-                    free_body_buffer(request);
                     return;
                 }
-                configManager.data.weekSchedule[day].timeSlots = parsed_mask;
+            }
+            for (int day = 0; day < 7; day++) {
+                configManager.data.weekSchedule[day].timeSlots = masks[day];
             }
 
             if (configManager.saveConfig()) {
@@ -811,10 +823,10 @@ void setup_web_server() {
             } else {
                 request->send(500, "text/plain", "Save Failed");
             }
-            free_body_buffer(request);
-            return;
-        }
-    });
+        },
+        nullptr,
+        collect_json_body
+    );
 
     server.begin();
 }
